@@ -1,10 +1,11 @@
+import base64
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import os
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -84,13 +85,37 @@ class OpenAIModel:
         return self.generate(message).content
 
     def generate(self, message: str) -> ModelResponse:
+        return self._generate_messages([{"role": "user", "content": message}])
+
+    def generate_with_image(self, message: str, image: bytes, content_type: str) -> ModelResponse:
+        if content_type not in {"image/jpeg", "image/png", "image/webp"}:
+            raise ValueError("Image content type must be JPEG, PNG, or WebP.")
+        if not image:
+            raise ValueError("Image content must not be empty.")
+        encoded_image = base64.b64encode(image).decode("ascii")
+        return self._generate_messages(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": message},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{content_type};base64,{encoded_image}"},
+                        },
+                    ],
+                }
+            ]
+        )
+
+    def _generate_messages(self, messages: list[dict[str, Any]]) -> ModelResponse:
         if not self.api_key:
             raise RuntimeError("OPENAI_API_KEY is not configured.")
 
         payload = json.dumps(
             {
                 "model": self.model,
-                "messages": [{"role": "user", "content": message}],
+                "messages": messages,
                 "stream": False,
             }
         ).encode("utf-8")

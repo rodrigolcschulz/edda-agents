@@ -43,12 +43,12 @@ por clientes. O schema de resultado é o contrato entre workflow e backend.
 
 ### P2 — Workflow de extração (LangGraph)
 
-- [ ] Definir um grafo com normalização da entrada, extração, validação e saída estruturada.
-- [ ] Rota de áudio: chamar a tool de transcrição existente e preservar a referência ao arquivo de origem.
-- [ ] Rota de imagem: usar um modelo com visão ou OCR conforme o tipo de imagem e as capacidades disponíveis.
-- [ ] Rota de texto: enviar o texto diretamente à extração.
-- [ ] Incluir evidência por serviço, valores somente quando explícitos e sinalização de revisão para ambiguidades.
-- [ ] Tratar erros de modalidade e saídas inválidas explicitamente.
+- [x] Definir um grafo com normalização da entrada, extração, validação e saída estruturada.
+- [x] Rota de áudio: chamar a tool de transcrição existente e preservar a referência ao arquivo de origem.
+- [x] Rota de imagem: usar um modelo com visão ou OCR conforme o tipo de imagem e as capacidades disponíveis.
+- [x] Rota de texto: enviar o texto diretamente à extração.
+- [x] Incluir evidência por serviço, valores somente quando explícitos e sinalização de revisão para ambiguidades.
+- [x] Tratar erros de modalidade e saídas inválidas explicitamente.
 
 **Concluído quando:** as três modalidades produzem o contrato P0 e casos ambíguos não viram fatos inventados.
 
@@ -113,6 +113,9 @@ dados revisados e não tratar campos ausentes ou incertos como fatos.
 - `POST /v1/artifacts` recebe áudio (WAV, MP3, OGG, Opus) ou imagem (PNG, JPEG, WebP), com limite de 25 MiB, validação de extensão, MIME type e assinatura do conteúdo; retorna o ID do artifact persistido.
 - `POST /v1/artifacts/text` persiste texto UTF-8 de até 1 MiB e retorna o ID do artifact.
 - `POST /v1/tools/transcribe` mantém a transcrição de áudio e a resposta existente, além de continuar associando o artifact de origem quando o object storage está configurado.
-- `ArtifactStore` persiste uploads em object storage e metadados no Postgres, com leitura interna controlada por ID; a integração dessa leitura ao grafo de extração fica para o P2.
+- `build_maintenance_extraction_graph` em `backend/app/graph/maintenance_extraction.py` normaliza texto ou artifact ID, roteia áudio para transcrição e imagem para um modelo de visão, valida o JSON contra o contrato P0 e mantém o ID do artifact de origem no estado de saída.
+- `OpenAIModel.generate_with_image` oferece entrada multimodal para modelos de visão; o workflow recebe os modelos por dependência injetada e não faz chamadas reais durante os testes.
+- Evidências textuais, valores, data e dados do veículo são verificados contra a transcrição/texto. Para imagens, a extração depende da capacidade do modelo de visão e as ambiguidades devem ser sinalizadas para revisão.
+- `ArtifactStore` persiste uploads em object storage e metadados no Postgres, com leitura interna controlada por ID, usada pelo grafo de extração.
 - `POST /v1/workflows/run` executa workflows lineares e recebe input JSON; o app atual oferece upload de áudio, mas não imagem.
 - O executor linear existente e o grafo de extração são responsabilidades distintas: o grafo de domínio pode evoluir sem mover regras de extração para a UI.
