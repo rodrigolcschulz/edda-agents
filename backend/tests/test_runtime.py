@@ -356,7 +356,7 @@ def test_openai_model_parses_chat_response_and_usage(monkeypatch) -> None:
     assert captured["request"].get_header("Authorization") == "Bearer test-key"
 
 
-def test_openai_model_sends_image_as_multimodal_input(monkeypatch) -> None:
+def test_ollama_model_sends_image_as_multimodal_input(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
     class FakeResponse:
@@ -367,14 +367,14 @@ def test_openai_model_sends_image_as_multimodal_input(monkeypatch) -> None:
             return False
 
         def read(self):
-            return b'{"choices":[{"message":{"content":"structured result"}}]}'
+            return b'{"message":{"content":"structured result"},"prompt_eval_count":2,"eval_count":3}'
 
     def fake_urlopen(request, **kwargs):
         captured["request"] = request
         return FakeResponse()
 
     monkeypatch.setattr("app.graph.hello.urlopen", fake_urlopen)
-    response = OpenAIModel(model="gpt-4o-mini", api_key="test-key").generate_with_image(
+    response = OllamaModel(model="llava").generate_with_image(
         "Read this service receipt.",
         b"image-bytes",
         "image/jpeg",
@@ -383,10 +383,8 @@ def test_openai_model_sends_image_as_multimodal_input(monkeypatch) -> None:
     payload = json.loads(captured["request"].data)
     content = payload["messages"][0]["content"]
     assert response.content == "structured result"
-    assert content[0] == {"type": "text", "text": "Read this service receipt."}
-    assert content[1]["image_url"]["url"] == (
-        f"data:image/jpeg;base64,{base64.b64encode(b'image-bytes').decode('ascii')}"
-    )
+    assert content == "Read this service receipt."
+    assert payload["messages"][0]["images"] == [base64.b64encode(b"image-bytes").decode("ascii")]
 
 
 def test_langfuse_generation_includes_usage_and_duration(monkeypatch) -> None:

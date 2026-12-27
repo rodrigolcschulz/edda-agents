@@ -114,7 +114,7 @@ dados revisados e não tratar campos ausentes ou incertos como fatos.
 - `POST /v1/artifacts/text` persiste texto UTF-8 de até 1 MiB e retorna o ID do artifact.
 - `POST /v1/tools/transcribe` mantém a transcrição de áudio e a resposta existente, além de continuar associando o artifact de origem quando o object storage está configurado.
 - `build_maintenance_extraction_graph` em `backend/app/graph/maintenance_extraction.py` normaliza texto ou artifact ID, roteia áudio para transcrição e imagem para um modelo de visão, valida o JSON contra o contrato P0 e mantém o ID do artifact de origem no estado de saída.
-- `OpenAIModel.generate_with_image` oferece entrada multimodal para modelos de visão; o workflow recebe os modelos por dependência injetada e não faz chamadas reais durante os testes.
+- `OllamaModel.generate_with_image` oferece entrada multimodal local para modelos de visão compatíveis; o workflow recebe os modelos por dependência injetada e não faz chamadas reais durante os testes.
 - Evidências textuais, valores, data e dados do veículo são verificados contra a transcrição/texto. Para imagens, a extração depende da capacidade do modelo de visão e as ambiguidades devem ser sinalizadas para revisão.
 - `ArtifactStore` persiste uploads em object storage e metadados no Postgres, com leitura interna controlada por ID, usada pelo grafo de extração.
 - `POST /v1/workflows/run` executa workflows lineares e recebe input JSON; o app atual oferece upload de áudio, mas não imagem.

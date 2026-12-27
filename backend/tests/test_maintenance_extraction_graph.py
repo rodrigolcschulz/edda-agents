@@ -159,6 +159,39 @@ def test_rejects_service_evidence_not_present_in_text() -> None:
         graph.invoke({"text": "Trocar o filtro."})
 
 
+def test_rejects_cost_not_explicitly_supported_by_source() -> None:
+    graph = build_maintenance_extraction_graph(
+        lambda _prompt: _valid_output(),
+        MemoryArtifactStore(),
+    )
+
+    with pytest.raises(MaintenanceExtractionOutputError, match="total amount"):
+        graph.invoke({"text": "Trocar o filtro."})
+
+
+def test_rejects_service_price_not_in_its_evidence() -> None:
+    unsupported_result = json.dumps(
+        {
+            "services": [
+                {
+                    "description": "Trocar o filtro",
+                    "amount": 200,
+                    "evidence": "Trocar o filtro.",
+                }
+            ],
+            "total_amount": 650,
+            "currency": "BRL",
+        }
+    )
+    graph = build_maintenance_extraction_graph(
+        lambda _prompt: unsupported_result,
+        MemoryArtifactStore(),
+    )
+
+    with pytest.raises(MaintenanceExtractionOutputError, match="service amount"):
+        graph.invoke({"text": "Trocar o filtro. Custo total de 650 reais."})
+
+
 def test_rejects_vehicle_and_date_values_not_grounded_in_text() -> None:
     source = "Manutenção do carro HB20x 2017 placa QAG72C2, data 16/12/26."
     unsupported_result = json.dumps(
