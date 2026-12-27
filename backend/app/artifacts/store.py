@@ -113,6 +113,32 @@ class ArtifactStore:
         self._save_metadata(record)
         return record
 
+    def store_text(self, text: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+        self._require_s3()
+        payload = text.encode("utf-8")
+        artifact_id = str(uuid4())
+        object_key = f"uploads/{artifact_id}/input.txt"
+        content_type = "text/plain; charset=utf-8"
+        self._s3.put_object(
+            Bucket=self._bucket,
+            Key=object_key,
+            Body=payload,
+            ContentType=content_type,
+        )
+        record = {
+            "id": artifact_id,
+            "kind": "input_text",
+            "bucket": self._bucket,
+            "object_key": object_key,
+            "filename": None,
+            "content_type": content_type,
+            "size_bytes": len(payload),
+            "sha256": sha256(payload).hexdigest(),
+            "metadata": metadata or {},
+        }
+        self._save_metadata(record)
+        return record
+
     def store_content(self, artifact: Artifact, workflow_run_id: str) -> Artifact:
         self._require_s3()
         payload = json.dumps(artifact.content, ensure_ascii=False, default=str).encode("utf-8")
@@ -227,9 +253,14 @@ class ArtifactStore:
         if self._s3 is None:
             raise RuntimeError("Artifact object storage is not configured.")
         if not self._bucket_ready:
+            from botocore.exceptions import ClientError
+
             try:
                 self._s3.head_bucket(Bucket=self._bucket)
-            except Exception:
+            except ClientError as error:
+                code = error.response.get("Error", {}).get("Code")
+                if code not in {"404", "NoSuchBucket", "NotFound"}:
+                    raise
                 self._s3.create_bucket(Bucket=self._bucket)
             self._bucket_ready = True
 

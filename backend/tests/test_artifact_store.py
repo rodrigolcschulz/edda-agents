@@ -2,6 +2,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+from botocore.exceptions import ClientError
 
 from app.artifacts.store import ArtifactStore
 from app.graph.runtime import AgentRuntime
@@ -20,7 +21,7 @@ class FakeS3Client:
 
     def head_bucket(self, Bucket: str) -> None:
         if Bucket not in self.buckets:
-            raise RuntimeError("Bucket does not exist")
+            raise ClientError({"Error": {"Code": "404"}}, "HeadBucket")
 
     def create_bucket(self, Bucket: str) -> None:
         self.buckets.add(Bucket)
@@ -76,6 +77,22 @@ def test_read_content_requires_object_storage() -> None:
 
     with pytest.raises(RuntimeError, match="not configured"):
         store.read_content("artifact-id")
+
+
+def test_bucket_permission_errors_are_not_treated_as_missing_bucket(tmp_path: Path) -> None:
+    class ForbiddenS3Client(FakeS3Client):
+        def head_bucket(self, Bucket: str) -> None:
+            raise ClientError({"Error": {"Code": "403"}}, "HeadBucket")
+
+    source = tmp_path / "receipt.png"
+    source.write_bytes(b"image-data")
+    client = ForbiddenS3Client()
+    store = ArtifactStore(bucket="test-artifacts", s3_client=client)
+
+    with pytest.raises(ClientError):
+        store.store_file(source, source.name, "image/png")
+
+    assert "test-artifacts" not in client.buckets
 
 
 def test_persists_workflow_output_and_links_it_to_run() -> None:

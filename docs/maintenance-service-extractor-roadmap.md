@@ -34,12 +34,12 @@ por clientes. O schema de resultado é o contrato entre workflow e backend.
 
 ### P1 — Upload e ciclo de vida de artifacts (backend)
 
-- [ ] Generalizar a ingestão para texto, áudio e imagem, com limite de tamanho e validação de tipo/conteúdo.
+- [x] Generalizar a ingestão para texto, áudio e imagem, com limite de tamanho e validação de tipo/conteúdo.
 - [x] Persistir o arquivo original e metadados; disponibilizar leitura controlada do artifact por ID.
-- [ ] Limpar arquivos temporários mesmo em falhas e não aceitar caminhos arbitrários do cliente.
-- [ ] Manter a transcrição de áudio existente compatível com o novo fluxo.
+- [x] Limpar arquivos temporários mesmo em falhas e não aceitar caminhos arbitrários do cliente.
+- [x] Manter a transcrição de áudio existente compatível com o novo fluxo.
 
-**Concluído quando:** um run recebe texto ou um artifact ID validado, e o workflow pode acessar o conteúdo autorizado sem depender do filesystem do cliente.
+**Concluído quando:** entradas de texto, áudio e imagem são validadas e persistidas; o backend consegue recuperar conteúdo pelo ID do artifact, sem depender de caminhos do filesystem fornecidos pelo cliente.
 
 ### P2 — Workflow de extração (LangGraph)
 
@@ -110,7 +110,9 @@ dados revisados e não tratar campos ausentes ou incertos como fatos.
 
 ## Estado atual relevante
 
-- `POST /v1/tools/transcribe` recebe áudio e executa transcrição; a interface atual envia o texto transcrito ao workflow.
-- `ArtifactStore` persiste uploads em object storage e metadados no Postgres, com leitura interna controlada por ID; a integração dessa leitura ao workflow fica para o P2.
+- `POST /v1/artifacts` recebe áudio (WAV, MP3, OGG, Opus) ou imagem (PNG, JPEG, WebP), com limite de 25 MiB, validação de extensão, MIME type e assinatura do conteúdo; retorna o ID do artifact persistido.
+- `POST /v1/artifacts/text` persiste texto UTF-8 de até 1 MiB e retorna o ID do artifact.
+- `POST /v1/tools/transcribe` mantém a transcrição de áudio e a resposta existente, além de continuar associando o artifact de origem quando o object storage está configurado.
+- `ArtifactStore` persiste uploads em object storage e metadados no Postgres, com leitura interna controlada por ID; a integração dessa leitura ao grafo de extração fica para o P2.
 - `POST /v1/workflows/run` executa workflows lineares e recebe input JSON; o app atual oferece upload de áudio, mas não imagem.
 - O executor linear existente e o grafo de extração são responsabilidades distintas: o grafo de domínio pode evoluir sem mover regras de extração para a UI.

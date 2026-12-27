@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +15,7 @@ from app.graph.hello import OpenAIModel, OllamaModel, deterministic_model
 from app.graph.runtime import AgentRuntime
 from app.graph.workflow import WorkflowRuntime
 from app.memory.store import InMemoryStore
+from app.models.artifact import ArtifactUploadResponse, TextArtifactRequest
 from app.models.agent import AgentDefinition, DraftResponse, DraftSummary, RunRequest, RunResponse, ToolDescriptor
 from app.models.workflow import WorkflowExecutionRequest, WorkflowRunResponse
 from app.observability.langfuse import LangfuseClient
@@ -142,53 +144,153 @@ def run_agent(agent: AgentDefinition, request: RunRequest) -> RunResponse:
 
 app.post("/v1/agents/run", response_model=RunResponse)(run_agent)
 
+_AUDIO_TYPES = {
+    ".wav": ({"audio/wav", "audio/x-wav", "audio/wave"}, "audio/wav"),
+    ".mp3": ({"audio/mpeg", "audio/mp3"}, "audio/mpeg"),
+    ".ogg": ({"audio/ogg", "application/ogg"}, "audio/ogg"),
+    ".opus": ({"audio/opus", "audio/ogg", "application/ogg"}, "audio/opus"),
+}
+_IMAGE_TYPES = {
+    ".png": ({"image/png"}, "image/png"),
+    ".jpg": ({"image/jpeg", "image/jpg"}, "image/jpeg"),
+    ".jpeg": ({"image/jpeg", "image/jpg"}, "image/jpeg"),
+    ".webp": ({"image/webp"}, "image/webp"),
+}
+_UPLOAD_TYPES = {**_AUDIO_TYPES, **_IMAGE_TYPES}
+_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+_MAX_TEXT_BYTES = 1024 * 1024
 
-async def transcribe_upload(audio: UploadFile = File(...), language: str | None = Form(default=None)) -> dict[str, object]:
-    filename = audio.filename or "audio"
-    suffix = Path(filename).suffix.lower()
-    allowed_types = {
-        ".wav": {"audio/wav", "audio/x-wav", "audio/wave"},
-        ".mp3": {"audio/mpeg", "audio/mp3"},
-        ".ogg": {"audio/ogg", "application/ogg"},
-        ".opus": {"audio/opus", "audio/ogg", "application/ogg"},
-    }
-    content_type = audio.content_type.split(";", 1)[0].strip().lower() if audio.content_type else None
-    if suffix not in allowed_types or (content_type and content_type not in allowed_types[suffix]):
-        raise HTTPException(status_code=415, detail="Only WAV, MP3, OGG, and Opus audio files are supported.")
 
+def _valid_upload_signature(suffix: str, header: bytes) -> bool:
+    if suffix == ".wav":
+        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+    if suffix == ".mp3":
+        return header.startswith(b"ID3") or (
+            len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0
+        )
+    if suffix in {".ogg", ".opus"}:
+        return header.startswith(b"OggS") and (suffix != ".opus" or b"OpusHead" in header)
+    if suffix == ".png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    if suffix in {".jpg", ".jpeg"}:
+        return header.startswith(b"\xff\xd8\xff")
+    if suffix == ".webp":
+        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+    return False
+
+
+@asynccontextmanager
+async def _temporary_upload(
+    upload: UploadFile,
+    *,
+    purpose: str,
+    allowed_types: dict[str, tuple[set[str], str]],
+    require_storage: bool,
+) -> AsyncIterator[tuple[str, dict[str, Any] | None]]:
     temporary_path: str | None = None
-    total_bytes = 0
     try:
+        filename = upload.filename or ""
+        suffix = Path(filename).suffix.lower()
+        supported = allowed_types.get(suffix)
+        content_type = upload.content_type.split(";", 1)[0].strip().lower() if upload.content_type else None
+        if supported is None or (content_type and content_type not in supported[0]):
+            raise HTTPException(status_code=415, detail="Unsupported upload type or file extension.")
+        resolved_content_type = content_type or supported[1]
+
+        total_bytes = 0
+        header = bytearray()
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temporary_file:
             temporary_path = temporary_file.name
-            while chunk := await audio.read(1024 * 1024):
+            while chunk := await upload.read(1024 * 1024):
                 total_bytes += len(chunk)
-                if total_bytes > 25 * 1024 * 1024:
-                    raise HTTPException(status_code=413, detail="Audio file must be smaller than 25 MB.")
+                if total_bytes > _MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Uploaded file must not exceed 25 MiB.")
+                if len(header) < 64:
+                    header.extend(chunk[:64 - len(header)])
                 temporary_file.write(chunk)
 
-        source_artifact = None
+        if total_bytes == 0 or not _valid_upload_signature(suffix, bytes(header)):
+            raise HTTPException(status_code=415, detail="Uploaded file content does not match its declared type.")
+        if require_storage and artifact_store is None:
+            raise HTTPException(status_code=503, detail="Artifact object storage is not configured.")
+
+        record = None
         if artifact_store:
-            source_artifact = artifact_store.store_file(
+            record = artifact_store.store_file(
                 temporary_path,
                 filename,
-                content_type or "application/octet-stream",
-                metadata={"purpose": "workflow_input"},
+                resolved_content_type,
+                metadata={"purpose": purpose},
             )
-        argument = json.dumps({"audio_path": temporary_path, "language": language})
-        result = tools.execute("transcribe", argument)
-        response = json.loads(result)
-        if source_artifact:
-            response["source_artifact_id"] = source_artifact["id"]
-        return response
+        yield temporary_path, record
+    finally:
+        await upload.close()
+        if temporary_path:
+            Path(temporary_path).unlink(missing_ok=True)
+
+
+def _upload_response(record: dict[str, Any]) -> ArtifactUploadResponse:
+    return ArtifactUploadResponse(
+        id=str(record["id"]),
+        kind=str(record["kind"]),
+        filename=record["filename"],
+        content_type=str(record["content_type"]),
+        size_bytes=int(record["size_bytes"]),
+        sha256=str(record["sha256"]),
+    )
+
+
+async def upload_artifact(file: UploadFile = File(...)) -> ArtifactUploadResponse:
+    try:
+        async with _temporary_upload(
+            file,
+            purpose="workflow_input",
+            allowed_types=_UPLOAD_TYPES,
+            require_storage=True,
+        ) as (_, record):
+            if record is None:
+                raise RuntimeError("Artifact storage did not return a record.")
+            return _upload_response(record)
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+app.post("/v1/artifacts", response_model=ArtifactUploadResponse)(upload_artifact)
+
+
+def upload_text_artifact(request: TextArtifactRequest) -> ArtifactUploadResponse:
+    if artifact_store is None:
+        raise HTTPException(status_code=503, detail="Artifact object storage is not configured.")
+    if len(request.text.encode("utf-8")) > _MAX_TEXT_BYTES:
+        raise HTTPException(status_code=413, detail="Text input must not exceed 1 MiB.")
+    try:
+        return _upload_response(
+            artifact_store.store_text(request.text, metadata={"purpose": "workflow_input"})
+        )
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+app.post("/v1/artifacts/text", response_model=ArtifactUploadResponse)(upload_text_artifact)
+
+
+async def transcribe_upload(audio: UploadFile = File(...), language: str | None = Form(default=None)) -> dict[str, object]:
+    try:
+        async with _temporary_upload(
+            audio,
+            purpose="workflow_input",
+            allowed_types=_AUDIO_TYPES,
+            require_storage=False,
+        ) as (temporary_path, source_artifact):
+            argument = json.dumps({"audio_path": temporary_path, "language": language})
+            response = json.loads(tools.execute("transcribe", argument))
+            if source_artifact:
+                response["source_artifact_id"] = source_artifact["id"]
+            return response
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
-    finally:
-        await audio.close()
-        if temporary_path:
-            Path(temporary_path).unlink(missing_ok=True)
 
 
 app.post("/v1/tools/transcribe")(transcribe_upload)
