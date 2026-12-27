@@ -10,6 +10,7 @@ backend/app/__init__.py
 backend/app/main.py
 backend/app/agents/__init__.py
 backend/app/agents/store.py
+backend/app/artifacts/store.py
 backend/app/graph/__init__.py
 backend/app/graph/builder.py
 backend/app/graph/checkpoint.py
@@ -24,6 +25,7 @@ backend/app/memory/__init__.py
 backend/app/memory/store.py
 backend/app/models/__init__.py
 backend/app/models/agent.py
+backend/app/models/maintenance.py
 backend/app/models/workflow.py
 backend/app/observability/__init__.py
 backend/app/observability/langfuse.py
@@ -33,5 +35,6 @@ backend/app/tools/__init__.py
 backend/app/tools/registry.py
 backend/app/tools/sandbox.py
 backend/app/tools/transcription.py
+backend/app/workflows/store.py
 backend/evals/__init__.py
 backend/evals/run.py

@@ -3,6 +3,7 @@ Name: agentforge
 Version: 0.1.0
 Summary: Plataforma para criar e executar agentes de IA
 Requires-Python: >=3.11
+Requires-Dist: boto3<2.0,>=1.35
 Requires-Dist: fastapi<1.0,>=0.115
 Requires-Dist: langgraph<1.0,>=0.2
 Requires-Dist: langgraph-checkpoint-postgres<4.0,>=2.0

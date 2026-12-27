@@ -1,4 +1,7 @@
+from io import BytesIO
 from pathlib import Path
+
+import pytest
 
 from app.artifacts.store import ArtifactStore
 from app.graph.runtime import AgentRuntime
@@ -32,6 +35,9 @@ class FakeS3Client:
         self.objects[object_id] = Body
         self.content_types[object_id] = ContentType
 
+    def get_object(self, Bucket: str, Key: str) -> dict[str, BytesIO]:
+        return {"Body": BytesIO(self.objects[(Bucket, Key)])}
+
 
 def test_persists_uploaded_file_metadata_and_checksum(tmp_path: Path) -> None:
     audio = tmp_path / "problem.wav"
@@ -47,6 +53,29 @@ def test_persists_uploaded_file_metadata_and_checksum(tmp_path: Path) -> None:
     assert record["sha256"] == "15241589c52e7c4a511a160e040d12bab503cf5d0f586cba94889e554d8df241"
     assert s3.objects[("test-artifacts", record["object_key"])] == b"audio-bytes"
     assert store.get_metadata(record["id"]) == record
+
+
+def test_reads_artifact_content_using_its_id(tmp_path: Path) -> None:
+    source = tmp_path / "receipt.png"
+    source.write_bytes(b"image-data")
+    store = ArtifactStore(bucket="test-artifacts", s3_client=FakeS3Client())
+    record = store.store_file(source, source.name, "image/png")
+
+    assert store.read_content(record["id"]) == b"image-data"
+
+
+def test_read_content_rejects_unknown_artifact_id() -> None:
+    store = ArtifactStore(bucket="test-artifacts", s3_client=FakeS3Client())
+
+    with pytest.raises(KeyError, match="not found"):
+        store.read_content("missing")
+
+
+def test_read_content_requires_object_storage() -> None:
+    store = ArtifactStore()
+
+    with pytest.raises(RuntimeError, match="not configured"):
+        store.read_content("artifact-id")
 
 
 def test_persists_workflow_output_and_links_it_to_run() -> None:

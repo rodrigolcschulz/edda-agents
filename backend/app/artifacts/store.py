@@ -174,6 +174,20 @@ class ArtifactStore:
             return dict(zip(keys, row, strict=True))
         return self._metadata.get(artifact_id)
 
+    def read_content(self, artifact_id: str) -> bytes:
+        if self._s3 is None:
+            raise RuntimeError("Artifact object storage is not configured.")
+        record = self.get_metadata(artifact_id)
+        if record is None:
+            raise KeyError(f"Artifact '{artifact_id}' not found.")
+
+        response = self._s3.get_object(Bucket=record["bucket"], Key=record["object_key"])
+        body = response["Body"]
+        try:
+            return body.read()
+        finally:
+            body.close()
+
     def _save_metadata(self, record: dict[str, Any]) -> None:
         if self._connection:
             with self._connection.cursor() as cursor:
