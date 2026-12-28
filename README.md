@@ -14,40 +14,63 @@ Um usuário entra na plataforma, monta um agente num canvas visual (system promp
 
 **Analogia de mercado:** o que Dify/Flowise/Langflow fazem — mas construído do zero, para mostrar domínio da engine por baixo do builder, não só a configuração de uma ferramenta pronta.
 
+### Princípio de produto: plataforma agnóstica, workflows de domínio
+
+A plataforma deve oferecer capacidades reutilizáveis — ingestão e armazenamento de
+artifacts, processamento por modalidade, agentes, tools, validação, observabilidade
+e execução de workflows. Casos como manutenção automotiva devem ser workflows de
+domínio compostos por essas capacidades, com seus próprios prompts, schemas,
+regras de validação e avaliações; não devem definir o núcleo da plataforma.
+
+“Agnóstico” não significa um schema universal para qualquer negócio. Significa
+que clientes podem combinar capacidades comuns e fornecer contratos de entrada e
+saída adequados ao seu domínio. Áudio, imagem e texto podem exigir processadores
+diferentes; todos devem preservar a referência ao artifact original e a
+proveniência das evidências.
+
+**Estado atual:** a ingestão de artifacts e a transcrição já têm partes
+reutilizáveis, mas o roteamento por modalidade e a extração semântica ainda estão
+acoplados ao grafo de manutenção. O executor geral de workflows suporta somente
+fluxos lineares com nós `agent` e `tool`. O próximo passo é desacoplar essas
+camadas e representar manutenção como workflow de referência, mantendo a API
+específica existente compatível durante a transição. O [roadmap do extractor de
+manutenção](docs/maintenance-service-extractor-roadmap.md) registra o estado e
+os passos dessa evolução.
+
 ---
 
 ## 2. Arquitetura
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                        FRONTEND (React)                       │
-│  ┌──────────────┐  ┌──────────────┐  ┌────────────────────┐  │
-│  │ Agent Builder │  │ Chat Sandbox │  │ Dashboard/Traces   │  │
-│  │ (canvas nós)  │  │  (teste)     │  │ (UI local + Langfuse) │  │
-│  └──────────────┘  └──────────────┘  └────────────────────┘  │
-└───────────────────────────┬───────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                        FRONTEND (React)                         │
+│  ┌───────────────┐  ┌──────────────┐  ┌───────────────────────┐ │
+│  │ Agent Builder │  │ Chat Sandbox │  │ Dashboard/Traces      │ │
+│  │ (canvas nós)  │  │  (teste)     │  │ (UI local + Langfuse) │ │
+│  └───────────────┘  └──────────────┘  └────────────────────┘    │
+└───────────────────────────┬─────────────────────────────────────┘
                              │ REST / WebSocket (streaming)
-┌───────────────────────────▼───────────────────────────────────┐
+┌───────────────────────────▼────────────────────────────────────┐
 │                    BACKEND API (FastAPI)                       │
 │  - Auth (JWT/OAuth) + multi-tenancy (RLS)                      │
 │  - CRUD de definições de agente (versionado)                   │
 │  - Publica definição → LangGraph runtime                       │
-└───────────────────────────┬───────────────────────────────────┘
+└───────────────────────────┬────────────────────────────────────┘
                              │
-┌───────────────────────────▼───────────────────────────────────┐
-│                 AGENT RUNTIME (LangGraph)                      │
-│  - Interpreta a definição declarativa do agente                │
+┌───────────────────────────▼─────────────────────────────────────┐
+│                 AGENT RUNTIME (LangGraph)                       │
+│  - Interpreta a definição declarativa do agente                 │
 │  - Nó: router de modelo (custo/latência/capacidade)             │
 │  - Nó: plan → act → reflect (loop com condição de saída)        │
 │  - Nó: rules/guardrails (pré e pós execução)                    │
 │  - Nó: tool calling (sandboxed)                                 │
 │  - Checkpointer Postgres = memória de curto prazo (thread)      │
 │  - Store Postgres = memória de longo prazo (cross-thread)       │
-└───────┬───────────────────────────────────┬────────────────────┘
+└───────┬───────────────────────────────────┬─────────────────────┘
         │                                   │
-┌───────▼────────────┐          ┌───────────▼───────────────────┐
-│  Postgres + pgvector │          │        Langfuse (self-host)    │
-│  - agents (config)   │          │  - tracing de cada execução    │
+┌───────▼───────────────┐          ┌───────────▼────────────────────┐
+│  Postgres + pgvector  │          │        Langfuse (self-host)    │
+│  - agents (config)    │          │  - tracing de cada execução    │
 │  - documents/chunks   │          │  - custo/latência por passo    │
 │  - checkpoints        │          │  - avaliação/scores            │
 │  - long-term memory   │          └────────────────────────────────┘
@@ -141,7 +164,8 @@ Todas as tabelas com `tenant_id` + Row Level Security (RLS) no Postgres.
 - [x] Canvas visual de workflows lineares com seleção, adição, remoção, reordenação e gerenciamento de workflows salvos.
 - [x] Catálogo de tools com metadados e seletor dinâmico de nós `tool` no canvas (`GET /v1/tools`).
 - [x] Persistência de artefatos e referências aos arquivos de entrada em MinIO/S3, com metadados e vínculos aos runs no Postgres.
-- [ ] Extractor de serviços de manutenção automotiva para texto, áudio e imagem ([roadmap](docs/maintenance-service-extractor-roadmap.md)).
+- [~] Workflow de referência para extração de manutenção automotiva em texto, áudio e imagem; a execução ainda usa um grafo especializado em vez do executor geral ([roadmap](docs/maintenance-service-extractor-roadmap.md)).
+- [ ] Desacoplar processadores multimodais e extração estruturada em capacidades reutilizáveis, configuráveis por workflow.
 - [ ] Branching, transforms, conditions e approvals no canvas.
 - [ ] Execução assíncrona, retries e retomada por checkpoint.
 

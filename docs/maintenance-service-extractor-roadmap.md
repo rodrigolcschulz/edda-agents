@@ -1,4 +1,4 @@
-# Roadmap: extractor de serviços de manutenção automotiva
+# Roadmap: workflow de extração de manutenção automotiva
 
 ## Objetivo
 
@@ -7,17 +7,105 @@ identificados em um formato estruturado, com evidências do relato e sem
 inventar dados ausentes. O primeiro caso de referência está em
 `data/16_12_26_ar.md`.
 
+Este documento descreve um **workflow de domínio e caso de referência**, não
+uma capacidade exclusiva que deva ser incorporada ao núcleo da plataforma. A
+plataforma deve permitir que outros domínios reutilizem a ingestão de artifacts,
+os processadores multimodais, a extração estruturada e a validação, combinando-os
+em workflows próprios.
+
 ## Divisão de responsabilidades
 
 | Componente | Responsabilidade |
 | --- | --- |
-| App | Upload de arquivos, entrada de texto, revisão e correção do resultado. |
-| Backend desta plataforma | Validar e armazenar uploads, gerenciar artifacts, expor contratos, chamar o workflow e persistir execução/resultado. |
-| Workflow LangGraph de extração | Encaminhar por modalidade, transcrever/interpretar a mídia, extrair serviços e indicar incertezas. |
-| Tools | Executar capacidades focadas, como speech-to-text e OCR. Não substituem a etapa de extração semântica. |
+| Plataforma | Validar e armazenar artifacts, expor capacidades reutilizáveis, executar workflows versionados e persistir runs, artifacts e traces. |
+| Processadores multimodais | Executar capacidades focadas, como speech-to-text, OCR ou análise visual, e produzir saídas tipadas com referência à origem. Não definem regras de negócio. |
+| Workflow de manutenção | Compor processadores e extração estruturada para identificar serviços, aplicar o contrato de manutenção e sinalizar incertezas. |
+| App/cliente | Enviar texto ou artifacts, apresentar o resultado e permitir revisão/correção humana. |
 
-O workflow recebe referências seguras de artifacts, não caminhos locais fornecidos
-por clientes. O schema de resultado é o contrato entre workflow e backend.
+Workflows recebem referências seguras de artifacts, não caminhos locais fornecidos
+por clientes. O schema de manutenção é o contrato deste workflow e de seus
+consumidores; não deve ser imposto a outros domínios.
+
+## Direção arquitetural: separar capacidade de domínio
+
+O desenho-alvo tem quatro camadas:
+
+1. **Artifacts e entrada:** receber texto ou arquivos validados, armazenar o
+   original e fornecer referências seguras, metadados e proveniência.
+2. **Processamento por modalidade:** selecionar capacidades apropriadas à
+   entrada — por exemplo, transcrição para áudio, OCR para conteúdo textual em
+   imagens/documentos ou análise visual quando o layout e o conteúdo visual
+   importam. Preservar a relação entre a saída processada e o artifact original.
+3. **Extração estruturada reutilizável:** aplicar uma tarefa configurada com
+   instruções, schema de saída e política de evidências. A tarefa é reutilizável;
+   o schema e as regras de validação continuam sendo específicos do domínio.
+4. **Workflow de domínio:** declarar a sequência de processamento, extração,
+   validação, revisão humana e saída. Manutenção automotiva é uma definição
+   versionada desse tipo.
+
+Não se deve forçar todas as modalidades a virar texto simples quando isso
+descarta informação útil. Também não se deve criar um schema universal de negócio:
+reutiliza-se a capacidade de extração estruturada, não o contrato de manutenção.
+
+### Estado atual e acoplamentos a remover
+
+- A API de artifacts já aceita texto, áudio e imagem, mas somente para os tipos e
+  limites documentados neste arquivo; isso não significa suporte universal a
+  qualquer mídia ou formato.
+- A transcrição de áudio já existe como tool reutilizável em
+  `POST /v1/tools/transcribe`.
+- `build_maintenance_extraction_graph` ainda combina resolução/roteamento de
+  modalidade, invocação de transcrição ou modelo visual, prompt de domínio e
+  validação do contrato de manutenção.
+- `POST /v1/maintenance/extractions` é uma API de domínio e pode continuar
+  existindo como fachada compatível para o workflow de manutenção.
+- `POST /v1/workflows/run` executa apenas um caminho linear com nós `agent` e
+  `tool`; ainda não representa diretamente processadores/transformações,
+  validação por schema ou revisão humana como nós configuráveis.
+
+### Plano de desacoplamento
+
+1. **Definir contratos de processamento reutilizáveis**
+   - [ ] Definir entradas e saídas tipadas para processadores, incluindo
+     `artifact_id` de origem, tipo de conteúdo e metadados relevantes.
+   - [ ] Definir como transcrições, texto OCR e resultados de análise visual
+     preservam evidências e proveniência do artifact original.
+   - [ ] Manter os limites de formato, tamanho, privacidade e acesso no artifact
+     store/API, sem duplicar validações de upload em cada workflow.
+2. **Expor processadores como capacidades independentes**
+   - [ ] Manter transcrição como capacidade reutilizável e separar OCR/análise
+     visual da lógica de manutenção.
+   - [ ] Separar a seleção/normalização de modalidade das instruções de
+     extração de negócio.
+   - [ ] Evitar duplicar a mesma lógica entre endpoints de tools e workflows;
+     ambos devem chamar os mesmos adaptadores registrados.
+3. **Evoluir o contrato e runtime de workflows**
+   - [ ] Definir nós configuráveis para processamento/transformação e extração
+     estruturada, ou documentar por que um nó `tool` tipado cobre esses casos.
+   - [ ] Validar contratos de entrada/saída e referências entre nós antes de
+     executar.
+   - [ ] Evoluir além do caminho linear somente quando os casos de branching,
+     condições ou revisão humana forem suportados ponta a ponta pelo runtime.
+4. **Migrar manutenção sem quebrar consumidores**
+   - [ ] Expressar o fluxo atual como uma definição de workflow versionada,
+     usando capacidades reutilizáveis e mantendo o contrato P0 de manutenção.
+   - [ ] Preservar `POST /v1/maintenance/extractions` como fachada para essa
+     definição durante a migração; remover ou alterar a API somente com uma
+     mudança explícita de compatibilidade.
+   - [ ] Manter as garantias atuais: evidências, ausência de inferências,
+     erros explícitos, vínculo de artifacts e traces.
+5. **Verificar reutilização e operação**
+   - [ ] Demonstrar um segundo workflow de domínio, ainda que pequeno, usando
+     os mesmos processadores e runtime sem importar modelos de manutenção.
+   - [ ] Avaliar separadamente os processadores reutilizáveis e cada workflow
+     de domínio com datasets, schemas e métricas adequados.
+   - [ ] Atualizar o builder para selecionar/configurar essas capacidades e
+     inspecionar os artifacts intermediários e sua proveniência.
+
+**Concluído quando:** o fluxo de manutenção for executado pelo runtime geral;
+um segundo domínio conseguir reutilizar os processadores sem depender do
+contrato ou código de manutenção; e os consumidores existentes continuarem
+recebendo o contrato versionado esperado.
 
 ## Roadmap priorizado
 
