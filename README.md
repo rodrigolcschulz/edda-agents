@@ -304,7 +304,7 @@ docker compose -f infra/docker-compose.yml up --build -d
 
 O projeto Docker usa o nome `agent-forge`, então os containers aparecem como `agent-forge-backend-1`, `agent-forge-frontend-1` e assim por diante. URLs locais: frontend em `http://localhost:5173`, API em `http://localhost:8000` e Langfuse em `http://localhost:3001`.
 
-API: `GET /health`, `POST /v1/agents/run`, `POST /v1/artifacts` (upload de áudio/imagem), `POST /v1/artifacts/text`, `POST /v1/tools/transcribe`, `POST /v1/workflows/run`, além do CRUD em `/v1/workflows`.
+API: `GET /health`, `POST /v1/agents/run`, `POST /v1/maintenance/extractions` (extração estruturada de manutenção), `POST /v1/artifacts` (upload de áudio/imagem), `POST /v1/artifacts/text`, `POST /v1/tools/transcribe`, `POST /v1/workflows/run`, além do CRUD em `/v1/workflows`.
 
 Para executar a avaliação versionada contra o runtime real sem usar um provedor externo:
 

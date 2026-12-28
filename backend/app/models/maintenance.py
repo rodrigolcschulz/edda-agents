@@ -1,7 +1,9 @@
 from datetime import date
 from decimal import Decimal
+from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class MaintenanceVehicle(BaseModel):
@@ -34,3 +36,39 @@ class MaintenanceExtraction(BaseModel):
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     needs_review: bool = False
     review_reasons: list[str] = Field(default_factory=list)
+
+
+class MaintenanceExtractionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str | None = Field(default=None, max_length=1_000_000)
+    artifact_id: UUID | None = None
+    language: str | None = Field(default=None, min_length=2, max_length=16)
+
+    @model_validator(mode="after")
+    def validate_source(self) -> "MaintenanceExtractionRequest":
+        if (self.text is None) == (self.artifact_id is None):
+            raise ValueError("Provide exactly one of 'text' or 'artifact_id'.")
+        if self.text is not None:
+            if not self.text.strip():
+                raise ValueError("'text' must contain non-whitespace characters.")
+            if len(self.text.encode("utf-8")) > 1_000_000:
+                raise ValueError("Text input must not exceed 1 MiB.")
+        return self
+
+
+class MaintenanceExtractionRunResponse(BaseModel):
+    contract_version: Literal["1.0"] = "1.0"
+    run_id: UUID
+    trace_id: UUID
+    status: Literal["completed"] = "completed"
+    input_artifact_id: UUID | None = None
+    output_artifact_id: UUID | None = None
+    result: MaintenanceExtraction
+
+
+class MaintenanceExtractionError(BaseModel):
+    code: str
+    message: str
+    run_id: UUID
+    trace_id: UUID

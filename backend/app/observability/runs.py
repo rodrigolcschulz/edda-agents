@@ -173,6 +173,68 @@ class RunStore:
                 ),
             )
 
+    def start_maintenance_extraction(
+        self,
+        run_id: str,
+        trace_id: str,
+        input_metadata: dict[str, Any],
+    ) -> None:
+        if not self._connection:
+            return
+        with self._connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO runs (id, kind, thread_id, status, input, trace_id, started_at)
+                VALUES (%s::uuid, 'maintenance_extraction', %s, 'running', %s, %s, now())
+                """,
+                (run_id, run_id, Jsonb(input_metadata), trace_id),
+            )
+
+    def finish_maintenance_extraction(
+        self,
+        run_id: str,
+        response: dict[str, Any],
+        duration_ms: float,
+        step_metadata: dict[str, Any],
+    ) -> None:
+        if not self._connection:
+            return
+        with self._connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE runs
+                SET status = 'completed', output = %s, duration_ms = %s, finished_at = now()
+                WHERE id = %s::uuid
+                """,
+                (Jsonb(response), round(duration_ms), run_id),
+            )
+            cursor.execute(
+                """
+                INSERT INTO run_steps (run_id, kind, name, status, duration_ms, metadata, started_at, finished_at)
+                VALUES (%s::uuid, 'transform', 'maintenance_extraction', 'completed', %s, %s, now(), now())
+                """,
+                (run_id, round(duration_ms), Jsonb(step_metadata)),
+            )
+
+    def fail_maintenance_extraction(
+        self,
+        run_id: str,
+        error: Exception,
+        duration_ms: float,
+    ) -> None:
+        if not self._connection:
+            return
+        with self._connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE runs
+                SET status = 'failed', error_code = %s, error_message = %s,
+                    duration_ms = %s, finished_at = now()
+                WHERE id = %s::uuid
+                """,
+                (type(error).__name__, str(error)[:1000], round(duration_ms), run_id),
+            )
+
     def finish_workflow(self, workflow_run: WorkflowRun, output: Any) -> None:
         if not self._connection:
             return

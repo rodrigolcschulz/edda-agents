@@ -54,12 +54,12 @@ por clientes. O schema de resultado é o contrato entre workflow e backend.
 
 ### P3 — Integração de execução (backend)
 
-- [ ] Expor uma operação de extração que invoque o workflow e valide sua resposta com o contrato P0.
-- [ ] Expor o resultado estruturado por uma API de domínio, com contrato versionado e adequado para consumo por sistemas externos de histórico de veículos.
-- [ ] Associar artifacts de entrada/saída, status, erros e traces ao run.
-- [ ] Definir timeout e tamanho máximo de resposta para execução síncrona.
-- [ ] Documentar autenticação e formato de requisição/resposta para clientes externos; retornar identificador do run e resultado validado, com erros explícitos.
-- [ ] Evitar duplicar no backend a lógica de negócio que pertence ao grafo.
+- [x] Expor uma operação de extração que invoque o workflow e valide sua resposta com o contrato P0.
+- [x] Expor o resultado estruturado por uma API de domínio, com contrato versionado e adequado para consumo por sistemas externos de histórico de veículos.
+- [x] Associar artifacts de entrada/saída, status, erros e traces ao run.
+- [x] Definir timeout e tamanho máximo de resposta para execução síncrona.
+- [x] Documentar autenticação e formato de requisição/resposta para clientes externos; retornar identificador do run e resultado validado, com erros explícitos.
+- [x] Evitar duplicar no backend a lógica de negócio que pertence ao grafo.
 
 **Concluído quando:** um cliente interno ou externo consegue solicitar uma extração pela API e recebe o resultado validado — incluindo serviços, custos, data e veículo quando disponíveis — ou um erro explícito, com histórico rastreável. O sistema externo pode então persistir e apresentar esses dados como histórico do veículo.
 
@@ -71,6 +71,84 @@ por clientes. O schema de resultado é o contrato entre workflow e backend.
 - [ ] Preservar a entrada original associada ao resultado.
 
 **Concluído quando:** um usuário consegue enviar cada modalidade e revisar/corrigir a saída sem inspecionar logs.
+
+## API de extração (P3)
+
+`POST /v1/maintenance/extractions` executa o workflow de manutenção. A versão do
+contrato retornado é `1.0`; mudanças incompatíveis devem usar uma nova versão
+da API/contrato.
+
+Envie exatamente uma das entradas abaixo:
+
+```json
+{"text": "Trocar o filtro. Custo total de R$ 650."}
+```
+
+```json
+{"artifact_id": "UUID-do-artifact", "language": "pt"}
+```
+
+`artifact_id` aponta para um artifact previamente persistido pela API. `language`
+é opcional e usado na transcrição de áudio. O texto direto aceita até 1 MiB;
+uploads mantêm o limite de 25 MiB existente.
+
+Uma resposta concluída contém `run_id`, `trace_id`, `status`, referências
+opcionais aos artifacts de entrada/saída e `result` validado pelo contrato P0.
+Se o object storage estiver configurado, o artifact de entrada é ligado ao run
+e o resultado também é salvo como artifact; sem object storage, o resultado
+estruturado ainda é persistido no registro do run quando Postgres está
+configurado. A falha retorna HTTP não-2xx com `detail.code`, `detail.message`,
+`detail.run_id` e `detail.trace_id`; os erros do run são persistidos.
+
+Exemplo de resposta:
+
+```json
+{
+  "contract_version": "1.0",
+  "run_id": "UUID",
+  "trace_id": "UUID",
+  "status": "completed",
+  "input_artifact_id": null,
+  "output_artifact_id": null,
+  "result": {
+    "services": [
+      {"description": "Trocar o filtro", "evidence": "Trocar o filtro."}
+    ],
+    "needs_review": false,
+    "review_reasons": []
+  }
+}
+```
+
+Erros de validação da requisição usam HTTP 422. Artifact inexistente retorna
+404; saída inválida do modelo, 502; serviço/modelo indisponível, 503; e timeout,
+504. Exemplo de erro de execução:
+
+```json
+{
+  "detail": {
+    "code": "invalid_model_output",
+    "message": "Maintenance model output is not valid JSON matching the extraction contract.",
+    "run_id": "UUID",
+    "trace_id": "UUID"
+  }
+}
+```
+
+O limite síncrono padrão é 120 segundos por execução, configurável por
+`MAINTENANCE_EXTRACTION_TIMEOUT_SECONDS`. As chamadas ao modelo têm timeout
+padrão de 90 segundos (`MAINTENANCE_MODEL_TIMEOUT_SECONDS`), a resposta/model
+output é limitada a 1 MiB e até quatro extrações podem executar ao mesmo tempo.
+Execuções que excedem o limite HTTP retornam 504 e ficam registradas como
+falhas; a chamada de modelo/transcrição já iniciada pode terminar em background.
+Imagens requerem um modelo Ollama multimodal configurado em
+`MAINTENANCE_VISION_MODEL`; o modelo textual usa `MAINTENANCE_MODEL` (padrão
+`qwen3:14b`).
+
+**Autenticação:** a API atual não implementa autenticação. O endpoint deve ficar
+restrito a uma rede confiável e não deve ser exposto publicamente; antes de uso
+externo em produção, deve ser protegido por autenticação/autorização no gateway
+ou na aplicação.
 
 ### P5 — Avaliação e operação
 

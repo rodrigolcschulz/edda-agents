@@ -1,0 +1,227 @@
+import asyncio
+import json
+import time
+from threading import Event
+from typing import Any
+from uuid import UUID
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from app import main
+from app.graph.hello import ModelResponse
+from app.models.maintenance import MaintenanceExtractionRequest
+from app.models.workflow import Artifact
+
+
+_SOURCE = "Trocar o filtro."
+_MODEL_OUTPUT = json.dumps(
+    {
+        "services": [
+            {
+                "description": "Trocar o filtro",
+                "evidence": _SOURCE,
+            }
+        ]
+    }
+)
+_ARTIFACT_ID = "7e5f88c1-3a4d-4479-a809-82f5ca3f07f1"
+
+
+class FakeModel:
+    model = "test-model"
+
+    def generate(self, _prompt: str) -> ModelResponse:
+        return ModelResponse(content=_MODEL_OUTPUT, usage={"input": 10, "output": 5})
+
+
+class FakeRunStore:
+    def __init__(self) -> None:
+        self.started: list[tuple[str, str, dict[str, Any]]] = []
+        self.finished: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        self.failed: list[tuple[str, Exception]] = []
+
+    def start_maintenance_extraction(self, run_id: str, trace_id: str, metadata: dict[str, Any]) -> None:
+        self.started.append((run_id, trace_id, metadata))
+
+    def finish_maintenance_extraction(
+        self,
+        run_id: str,
+        response: dict[str, Any],
+        _duration_ms: float,
+        metadata: dict[str, Any],
+    ) -> None:
+        self.finished.append((run_id, response, metadata))
+
+    def fail_maintenance_extraction(self, run_id: str, error: Exception, _duration_ms: float) -> None:
+        self.failed.append((run_id, error))
+
+
+class FakeArtifactStore:
+    def __init__(self) -> None:
+        self.links: list[tuple[str, str, str]] = []
+
+    def get_metadata(self, artifact_id: str) -> dict[str, str] | None:
+        if artifact_id != _ARTIFACT_ID:
+            return None
+        return {
+            "id": artifact_id,
+            "kind": "input_text",
+            "content_type": "text/plain; charset=utf-8",
+            "filename": "",
+        }
+
+    def read_content(self, _artifact_id: str) -> bytes:
+        return _SOURCE.encode("utf-8")
+
+    def link_to_run(self, run_id: str, artifact_id: str, role: str) -> None:
+        self.links.append((run_id, artifact_id, role))
+
+    def store_content(self, artifact: Artifact, run_id: str) -> Artifact:
+        output = artifact.model_copy(update={"id": "fd42f0fd-7c44-480e-9af0-969ae57e521b"})
+        self.link_to_run(run_id, output.id, "output")
+        return output
+
+
+def _configure(monkeypatch: pytest.MonkeyPatch, run_store: FakeRunStore) -> None:
+    monkeypatch.setattr(main, "run_store", run_store)
+    monkeypatch.setattr(main, "_maintenance_model", FakeModel())
+    monkeypatch.setattr(main, "_maintenance_vision_model", None)
+    monkeypatch.setattr(main._maintenance_tracer, "record_generation", lambda **_kwargs: None)
+    monkeypatch.setattr(main, "artifact_store", None)
+    monkeypatch.setattr(main, "_MAINTENANCE_TIMEOUT_SECONDS", 1)
+
+
+def test_extraction_request_requires_exactly_one_bounded_input() -> None:
+    with pytest.raises(ValidationError, match="exactly one"):
+        MaintenanceExtractionRequest()
+    with pytest.raises(ValidationError, match="exactly one"):
+        MaintenanceExtractionRequest(text=_SOURCE, artifact_id=UUID(_ARTIFACT_ID))
+    with pytest.raises(ValidationError, match="1 MiB"):
+        MaintenanceExtractionRequest(text="é" * 500_001)
+    assert len(MaintenanceExtractionRequest(text="x" * 1_000_000).text) == 1_000_000
+
+
+def test_extraction_api_returns_versioned_validated_result_and_records_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = FakeRunStore()
+    _configure(monkeypatch, runs)
+
+    response = asyncio.run(main.extract_maintenance(MaintenanceExtractionRequest(text=_SOURCE)))
+
+    assert response.contract_version == "1.0"
+    assert response.status == "completed"
+    assert response.result.services[0].evidence == _SOURCE
+    assert response.input_artifact_id is None
+    assert response.output_artifact_id is None
+    assert len(runs.started) == 1
+    assert runs.finished[0][0] == str(response.run_id)
+    assert runs.finished[0][1]["result"]["services"][0]["description"] == "Trocar o filtro"
+    assert runs.failed == []
+
+
+def test_extraction_api_is_exposed_as_http_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = FakeRunStore()
+    _configure(monkeypatch, runs)
+
+    response = TestClient(main.app).post("/v1/maintenance/extractions", json={"text": _SOURCE})
+
+    assert response.status_code == 200
+    assert response.json()["contract_version"] == "1.0"
+    assert response.json()["result"]["services"][0]["evidence"] == _SOURCE
+
+
+def test_slow_tracing_does_not_consume_extraction_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = FakeRunStore()
+    _configure(monkeypatch, runs)
+    trace_started = Event()
+    release_trace = Event()
+
+    def slow_trace(**_kwargs: Any) -> None:
+        trace_started.set()
+        release_trace.wait(timeout=5)
+
+    monkeypatch.setattr(main._maintenance_tracer, "record_generation", slow_trace)
+    try:
+        response = asyncio.run(main.extract_maintenance(MaintenanceExtractionRequest(text=_SOURCE)))
+        assert trace_started.wait(timeout=1)
+        assert response.status == "completed"
+    finally:
+        release_trace.set()
+
+
+def test_extraction_api_links_source_and_result_artifacts(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = FakeRunStore()
+    store = FakeArtifactStore()
+    _configure(monkeypatch, runs)
+    monkeypatch.setattr(main, "artifact_store", store)
+
+    response = asyncio.run(
+        main.extract_maintenance(MaintenanceExtractionRequest(artifact_id=UUID(_ARTIFACT_ID)))
+    )
+
+    assert response.input_artifact_id == UUID(_ARTIFACT_ID)
+    assert response.output_artifact_id == UUID("fd42f0fd-7c44-480e-9af0-969ae57e521b")
+    assert store.links == [
+        (str(response.run_id), _ARTIFACT_ID, "input"),
+        (str(response.run_id), str(response.output_artifact_id), "output"),
+    ]
+
+
+def test_extraction_api_persists_failed_model_output_and_returns_run_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = FakeRunStore()
+    store = FakeArtifactStore()
+    _configure(monkeypatch, runs)
+    monkeypatch.setattr(main, "artifact_store", store)
+    monkeypatch.setattr(main, "_maintenance_model", type("InvalidModel", (), {
+        "model": "invalid-model",
+        "generate": lambda _self, _prompt: ModelResponse(content="not JSON", usage={}),
+    })())
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.extract_maintenance(MaintenanceExtractionRequest(artifact_id=UUID(_ARTIFACT_ID))))
+
+    assert error.value.status_code == 502
+    assert error.value.detail["code"] == "invalid_model_output"
+    assert UUID(error.value.detail["run_id"])
+    assert runs.failed[0][0] == error.value.detail["run_id"]
+    assert store.links == [(error.value.detail["run_id"], _ARTIFACT_ID, "input")]
+
+
+def test_extraction_api_times_out_and_records_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = FakeRunStore()
+    _configure(monkeypatch, runs)
+    monkeypatch.setattr(main, "_MAINTENANCE_TIMEOUT_SECONDS", 0.01)
+
+    def slow_invoke(*_args: Any) -> None:
+        time.sleep(0.05)
+
+    monkeypatch.setattr(main, "_invoke_maintenance_graph", slow_invoke)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.extract_maintenance(MaintenanceExtractionRequest(text=_SOURCE)))
+    time.sleep(0.06)
+
+    assert error.value.status_code == 504
+    assert error.value.detail["code"] == "extraction_timeout"
+    assert runs.failed[0][0] == error.value.detail["run_id"]
+
+
+def test_extraction_api_rejects_response_over_configured_byte_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = FakeRunStore()
+    _configure(monkeypatch, runs)
+    monkeypatch.setattr(main, "_MAX_MAINTENANCE_RESPONSE_BYTES", len(_MODEL_OUTPUT.encode("utf-8")) + 1)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.extract_maintenance(MaintenanceExtractionRequest(text=_SOURCE)))
+
+    assert error.value.status_code == 502
+    assert "response limit" in error.value.detail["message"]
+    assert runs.failed[0][0] == error.value.detail["run_id"]

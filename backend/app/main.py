@@ -1,9 +1,15 @@
-from contextlib import asynccontextmanager
+import asyncio
 import json
+import logging
 import os
-from pathlib import Path
 import tempfile
+from contextlib import asynccontextmanager
+from hashlib import sha256
+from pathlib import Path
+from threading import BoundedSemaphore, Thread
+from time import perf_counter
 from typing import Any, AsyncIterator
+from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,13 +17,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.agents.store import AgentDraftStore
 from app.artifacts.store import ArtifactStore
 from app.graph.checkpoint import PostgresCheckpointer
-from app.graph.hello import OpenAIModel, OllamaModel, deterministic_model
+from app.graph.hello import ModelResponse, OpenAIModel, OllamaModel, deterministic_model
+from app.graph.maintenance_extraction import (
+    MaintenanceExtractionOutputError,
+    build_maintenance_extraction_graph,
+)
 from app.graph.runtime import AgentRuntime
 from app.graph.workflow import WorkflowRuntime
 from app.memory.store import InMemoryStore
 from app.models.artifact import ArtifactUploadResponse, TextArtifactRequest
 from app.models.agent import AgentDefinition, DraftResponse, DraftSummary, RunRequest, RunResponse, ToolDescriptor
-from app.models.workflow import WorkflowExecutionRequest, WorkflowRunResponse
+from app.models.maintenance import (
+    MaintenanceExtraction,
+    MaintenanceExtractionError,
+    MaintenanceExtractionRequest,
+    MaintenanceExtractionRunResponse,
+)
+from app.models.workflow import Artifact, WorkflowExecutionRequest, WorkflowRunResponse
 from app.observability.langfuse import LangfuseClient
 from app.observability.runs import RunStore
 from app.tools.registry import ToolRegistry
@@ -31,6 +47,22 @@ draft_store: AgentDraftStore | None = None
 run_store: RunStore | None = None
 workflow_store: WorkflowDefinitionStore | None = None
 artifact_store: ArtifactStore | None = None
+logger = logging.getLogger(__name__)
+_MAINTENANCE_TIMEOUT_SECONDS = float(os.getenv("MAINTENANCE_EXTRACTION_TIMEOUT_SECONDS", "120"))
+_MAINTENANCE_MODEL_TIMEOUT_SECONDS = float(os.getenv("MAINTENANCE_MODEL_TIMEOUT_SECONDS", "90"))
+_MAX_MAINTENANCE_RESPONSE_BYTES = 1024 * 1024
+_MAINTENANCE_EXECUTION_SLOTS = BoundedSemaphore(4)
+_maintenance_tracer = LangfuseClient()
+_maintenance_model = OllamaModel(
+    os.getenv("MAINTENANCE_MODEL", "qwen3:14b"),
+    timeout=_MAINTENANCE_MODEL_TIMEOUT_SECONDS,
+)
+_vision_model_name = os.getenv("MAINTENANCE_VISION_MODEL")
+_maintenance_vision_model = (
+    OllamaModel(_vision_model_name, timeout=_MAINTENANCE_MODEL_TIMEOUT_SECONDS)
+    if _vision_model_name
+    else None
+)
 
 
 @asynccontextmanager
@@ -127,7 +159,7 @@ runtime = AgentRuntime(
         "qwen3:14b": OllamaModel("qwen3:14b"),
         "gpt-4o-mini": OpenAIModel("gpt-4o-mini"),
     },
-    tracer=LangfuseClient(),
+    tracer=_maintenance_tracer,
 )
 
 
@@ -294,6 +326,251 @@ async def transcribe_upload(audio: UploadFile = File(...), language: str | None 
 
 
 app.post("/v1/tools/transcribe")(transcribe_upload)
+
+
+def _record_maintenance_generation(
+    *,
+    prompt: str,
+    response: ModelResponse,
+    model_name: str,
+    run_id: str,
+    trace_id: str,
+    started_at: float,
+) -> None:
+    def record() -> None:
+        try:
+            _maintenance_tracer.record_generation(
+                name="maintenance-extraction",
+                input_text=prompt,
+                output_text=response.content,
+                model=model_name,
+                trace_id=trace_id,
+                duration_ms=(perf_counter() - started_at) * 1000,
+                usage=response.usage,
+                metadata={"run_id": run_id, "contract_version": "1.0"},
+            )
+        except RuntimeError:
+            logger.warning("Langfuse tracing failed for maintenance extraction run %s.", run_id, exc_info=True)
+
+    Thread(target=record, name="maintenance-extraction-trace", daemon=True).start()
+
+
+def _maintenance_model_call(
+    prompt: str,
+    *,
+    model: OllamaModel,
+    run_id: str,
+    trace_id: str,
+) -> str:
+    started_at = perf_counter()
+    response = model.generate(prompt)
+    if len(response.content.encode("utf-8")) > _MAX_MAINTENANCE_RESPONSE_BYTES:
+        raise MaintenanceExtractionOutputError("Maintenance model output exceeds the 1 MiB response limit.")
+    _record_maintenance_generation(
+        prompt=prompt,
+        response=response,
+        model_name=model.model,
+        run_id=run_id,
+        trace_id=trace_id,
+        started_at=started_at,
+    )
+    return response.content
+
+
+def _invoke_maintenance_graph(
+    request: MaintenanceExtractionRequest,
+    run_id: str,
+    trace_id: str,
+) -> tuple[dict[str, Any], MaintenanceExtraction]:
+    if artifact_store is None and request.artifact_id is not None:
+        raise RuntimeError("Artifact object storage is not configured.")
+    store = artifact_store or ArtifactStore()
+
+    def text_model(prompt: str) -> str:
+        return _maintenance_model_call(
+            prompt,
+            model=_maintenance_model,
+            run_id=run_id,
+            trace_id=trace_id,
+        )
+
+    def image_model(prompt: str, image: bytes, content_type: str) -> str:
+        if _maintenance_vision_model is None:
+            raise RuntimeError("MAINTENANCE_VISION_MODEL is not configured.")
+        started_at = perf_counter()
+        response = _maintenance_vision_model.generate_with_image(prompt, image, content_type)
+        if len(response.content.encode("utf-8")) > _MAX_MAINTENANCE_RESPONSE_BYTES:
+            raise MaintenanceExtractionOutputError("Maintenance model output exceeds the 1 MiB response limit.")
+        _record_maintenance_generation(
+            prompt=prompt,
+            response=response,
+            model_name=_maintenance_vision_model.model,
+            run_id=run_id,
+            trace_id=trace_id,
+            started_at=started_at,
+        )
+        return response.content
+
+    graph = build_maintenance_extraction_graph(
+        text_model,
+        store,
+        transcriber=lambda argument: tools.execute("transcribe", argument),
+        image_model=image_model,
+    )
+    graph_input: dict[str, Any]
+    if request.text is not None:
+        graph_input = {"text": request.text}
+    else:
+        graph_input = {"artifact_id": str(request.artifact_id), "language": request.language}
+    output = graph.invoke(graph_input)
+    result = MaintenanceExtraction.model_validate(output["extraction"])
+    return output, result
+
+
+def _maintenance_error_response(
+    error: Exception,
+    run_id: str,
+    trace_id: str,
+) -> HTTPException:
+    if isinstance(error, KeyError):
+        status_code, code = status.HTTP_404_NOT_FOUND, "artifact_not_found"
+    elif isinstance(error, MaintenanceExtractionOutputError):
+        status_code, code = status.HTTP_502_BAD_GATEWAY, "invalid_model_output"
+    elif isinstance(error, ValueError):
+        status_code, code = status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_extraction_input"
+    elif isinstance(error, (TimeoutError, asyncio.TimeoutError)) or isinstance(error.__cause__, TimeoutError):
+        status_code, code = status.HTTP_504_GATEWAY_TIMEOUT, "extraction_timeout"
+    elif isinstance(error, RuntimeError):
+        status_code, code = status.HTTP_503_SERVICE_UNAVAILABLE, "extraction_unavailable"
+    else:
+        status_code, code = status.HTTP_500_INTERNAL_SERVER_ERROR, "extraction_failed"
+    message = str(error) or "Maintenance extraction failed."
+    detail = MaintenanceExtractionError(
+        code=code,
+        message=message[:1000],
+        run_id=run_id,
+        trace_id=trace_id,
+    )
+    return HTTPException(status_code=status_code, detail=detail.model_dump(mode="json"))
+
+
+async def extract_maintenance(
+    request: MaintenanceExtractionRequest,
+) -> MaintenanceExtractionRunResponse:
+    if _MAINTENANCE_TIMEOUT_SECONDS <= 0 or _MAINTENANCE_MODEL_TIMEOUT_SECONDS <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Invalid extraction timeout configuration.",
+        )
+    if not _MAINTENANCE_EXECUTION_SLOTS.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Maintenance extraction capacity is temporarily exhausted.",
+        )
+    if run_store is None:
+        _MAINTENANCE_EXECUTION_SLOTS.release()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Run store is not initialized.")
+
+    run_id = str(uuid4())
+    trace_id = str(uuid4())
+    input_metadata: dict[str, Any] = {"modality": "text" if request.text is not None else "artifact"}
+    if request.artifact_id is not None:
+        input_metadata["input_artifact_id"] = str(request.artifact_id)
+    else:
+        input_metadata["text_sha256"] = sha256(request.text.encode("utf-8")).hexdigest()
+
+    try:
+        run_store.start_maintenance_extraction(run_id, trace_id, input_metadata)
+    except Exception as error:
+        _MAINTENANCE_EXECUTION_SLOTS.release()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to create extraction run.",
+        ) from error
+    started_at = perf_counter()
+    try:
+        if request.artifact_id and artifact_store and artifact_store.get_metadata(str(request.artifact_id)):
+            artifact_store.link_to_run(run_id, str(request.artifact_id), "input")
+    except Exception as error:
+        _MAINTENANCE_EXECUTION_SLOTS.release()
+        run_store.fail_maintenance_extraction(run_id, error, (perf_counter() - started_at) * 1000)
+        raise _maintenance_error_response(error, run_id, trace_id) from error
+
+    execution = asyncio.create_task(asyncio.to_thread(_invoke_maintenance_graph, request, run_id, trace_id))
+    try:
+        output, result = await asyncio.wait_for(
+            asyncio.shield(execution),
+            timeout=_MAINTENANCE_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError as error:
+        def release_timed_out_execution(task: asyncio.Task[Any]) -> None:
+            _MAINTENANCE_EXECUTION_SLOTS.release()
+            if not task.cancelled():
+                task.exception()
+
+        execution.add_done_callback(release_timed_out_execution)
+        run_store.fail_maintenance_extraction(run_id, error, (perf_counter() - started_at) * 1000)
+        raise _maintenance_error_response(error, run_id, trace_id) from error
+    except Exception as error:
+        _MAINTENANCE_EXECUTION_SLOTS.release()
+        run_store.fail_maintenance_extraction(run_id, error, (perf_counter() - started_at) * 1000)
+        raise _maintenance_error_response(error, run_id, trace_id) from error
+
+    _MAINTENANCE_EXECUTION_SLOTS.release()
+    input_artifact_id = output.get("source_artifact_id")
+    output_artifact_id = None
+    response_data: dict[str, Any] = {
+        "contract_version": "1.0",
+        "run_id": run_id,
+        "trace_id": trace_id,
+        "status": "completed",
+        "input_artifact_id": input_artifact_id,
+        "result": result.model_dump(mode="json"),
+    }
+    try:
+        size_check = MaintenanceExtractionRunResponse.model_validate(
+            {**response_data, "output_artifact_id": "00000000-0000-0000-0000-000000000000"}
+        )
+        if len(size_check.model_dump_json().encode("utf-8")) > _MAX_MAINTENANCE_RESPONSE_BYTES:
+            raise MaintenanceExtractionOutputError(
+                "Maintenance extraction response exceeds the 1 MiB synchronous response limit."
+            )
+        if artifact_store:
+            output_artifact = artifact_store.store_content(
+                Artifact(
+                    type="maintenance_extraction",
+                    content={"contract_version": "1.0", "result": response_data["result"]},
+                ),
+                run_id,
+            )
+            output_artifact_id = output_artifact.id
+        response_data["output_artifact_id"] = output_artifact_id
+        response = MaintenanceExtractionRunResponse.model_validate(response_data)
+        if len(response.model_dump_json().encode("utf-8")) > _MAX_MAINTENANCE_RESPONSE_BYTES:
+            raise MaintenanceExtractionOutputError(
+                "Maintenance extraction response exceeds the 1 MiB synchronous response limit."
+            )
+        run_store.finish_maintenance_extraction(
+            run_id,
+            response.model_dump(mode="json"),
+            (perf_counter() - started_at) * 1000,
+            {
+                **input_metadata,
+                "modality": output.get("modality", input_metadata["modality"]),
+                "input_artifact_id": input_artifact_id,
+                "output_artifact_id": output_artifact_id,
+            },
+        )
+        return response
+    except Exception as error:
+        run_store.fail_maintenance_extraction(run_id, error, (perf_counter() - started_at) * 1000)
+        raise _maintenance_error_response(error, run_id, trace_id) from error
+
+
+app.post(
+    "/v1/maintenance/extractions",
+    response_model=MaintenanceExtractionRunResponse,
+)(extract_maintenance)
 
 
 def list_tools() -> list[ToolDescriptor]:
