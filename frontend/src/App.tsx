@@ -23,11 +23,13 @@ import {
   FileAudio,
   Trash2,
   Upload,
+  CarFront,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import brandLogo from "../assets/Gemini_Generated_Image_gcutwjgcutwjgcut.jpg";
 import agentIcon from "../assets/Gemini_Generated_Image_3tesah3tesah3tes.jpg";
+import MaintenanceExtraction from "./MaintenanceExtraction";
 
 type RunStep = { name: string; detail: string };
 type RunResponse = {
@@ -120,7 +122,7 @@ type BuilderNode = {
   enabled: boolean;
 };
 
-type WorkspaceSection = "builder" | "workflow" | "definition" | "memory" | "trace" | "agents";
+type WorkspaceSection = "builder" | "workflow" | "maintenance" | "definition" | "memory" | "trace" | "agents";
 type AgentSummary = { id: string; name: string; version: number };
 type WorkflowDraftNode = { id: string; kind?: "agent" | "tool"; agent_id?: string; tool_name?: string; input_mapping?: Record<string, string> };
 
@@ -564,6 +566,7 @@ export default function App() {
           <nav className="nav-list" aria-label="Agent sections">
             <button className={`nav-item ${activeSection === "builder" ? "active" : ""}`} onClick={() => setActiveSection("builder")}><Activity size={16} /> Builder canvas</button>
             <button className={`nav-item ${activeSection === "workflow" ? "active" : ""}`} onClick={() => setActiveSection("workflow")}><Workflow size={16} /> Workflows</button>
+            <button className={`nav-item ${activeSection === "maintenance" ? "active" : ""}`} onClick={() => setActiveSection("maintenance")}><CarFront size={16} /> Manutenção</button>
             <button className={`nav-item ${activeSection === "definition" ? "active" : ""}`} onClick={() => setActiveSection("definition")}><Layers3 size={16} /> Definition</button>
             <button className={`nav-item ${activeSection === "memory" ? "active" : ""}`} onClick={() => setActiveSection("memory")}><Database size={16} /> Memory</button>
             <button className={`nav-item ${activeSection === "trace" ? "active" : ""}`} onClick={() => setActiveSection("trace")}><GitBranch size={16} /> Trace</button>
@@ -778,6 +781,8 @@ export default function App() {
               <pre>{JSON.stringify(generatedAgent, null, 2)}</pre>
             </div>
           )}
+
+          {activeSection === "maintenance" && <MaintenanceExtraction />}
 
           {activeSection === "memory" && (
             <div className="definition-panel definition-panel--section">
