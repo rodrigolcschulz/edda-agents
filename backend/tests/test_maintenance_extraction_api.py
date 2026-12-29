@@ -1,4 +1,5 @@
 import asyncio
+from hashlib import sha256
 import json
 import time
 from threading import Event
@@ -63,14 +64,18 @@ class FakeArtifactStore:
     def __init__(self) -> None:
         self.links: list[tuple[str, str, str]] = []
 
-    def get_metadata(self, artifact_id: str) -> dict[str, str] | None:
+    def get_metadata(self, artifact_id: str) -> dict[str, Any] | None:
         if artifact_id != _ARTIFACT_ID:
             return None
+        content = _SOURCE.encode("utf-8")
         return {
             "id": artifact_id,
             "kind": "input_text",
             "content_type": "text/plain; charset=utf-8",
             "filename": "",
+            "size_bytes": len(content),
+            "sha256": sha256(content).hexdigest(),
+            "metadata": {},
         }
 
     def read_content(self, _artifact_id: str) -> bytes:

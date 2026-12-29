@@ -2,9 +2,7 @@ from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, InvalidOperation
 import json
-from pathlib import Path
 import re
-import tempfile
 from typing import Any, Literal, TypedDict
 from uuid import UUID
 
@@ -13,29 +11,12 @@ from pydantic import ValidationError
 
 from app.artifacts.store import ArtifactStore
 from app.models.maintenance import MaintenanceExtraction
+from app.models.processing import GeneratedTextOutput, ProcessorInput, TranscriptOutput
+from app.processors.artifacts import normalize_artifact
+from app.processors.registry import ProcessorRegistry
 
 
 TextModel = Callable[[str], str]
-ImageModel = Callable[[str, bytes, str], str]
-TranscriptionTool = Callable[[str], str]
-
-_AUDIO_TYPES = {
-    "audio/wav": ".wav",
-    "audio/x-wav": ".wav",
-    "audio/wave": ".wav",
-    "audio/mpeg": ".mp3",
-    "audio/mp3": ".mp3",
-    "audio/ogg": ".ogg",
-    "application/ogg": ".ogg",
-    "audio/opus": ".opus",
-}
-_AUDIO_SUFFIXES = set(_AUDIO_TYPES.values())
-_IMAGE_TYPES = {
-    "image/jpeg": ("image/jpeg", ".jpg"),
-    "image/jpg": ("image/jpeg", ".jpg"),
-    "image/png": ("image/png", ".png"),
-    "image/webp": ("image/webp", ".webp"),
-}
 
 
 class MaintenanceExtractionState(TypedDict, total=False):
@@ -46,7 +27,8 @@ class MaintenanceExtractionState(TypedDict, total=False):
     modality: Literal["text", "audio", "image"]
     normalized_text: str
     image_content: bytes | None
-    image_content_type: str
+    processor_input: ProcessorInput
+    processor_result: dict[str, Any]
     model_output: str
     extraction: dict[str, Any]
 
@@ -79,8 +61,8 @@ def build_maintenance_extraction_graph(
     text_model: TextModel,
     artifact_store: ArtifactStore,
     *,
-    transcriber: TranscriptionTool | None = None,
-    image_model: ImageModel | None = None,
+    processors: ProcessorRegistry | None = None,
+    processor_context: dict[str, str] | None = None,
 ):
     def normalize_input(state: MaintenanceExtractionState) -> dict[str, Any]:
         unexpected = set(state).difference({"text", "artifact_id", "language"})
@@ -105,67 +87,46 @@ def build_maintenance_extraction_graph(
         except ValueError as error:
             raise ValueError("'artifact_id' must be a valid UUID.") from error
 
-        metadata = artifact_store.get_metadata(artifact_id)
-        if metadata is None:
-            raise KeyError(f"Artifact '{artifact_id}' not found.")
-        content_type = metadata.get("content_type")
-        filename = metadata.get("filename")
-        suffix = Path(filename).suffix.lower() if isinstance(filename, str) else ""
-        content = artifact_store.read_content(artifact_id)
-
-        if metadata.get("kind") == "input_text" or (
-            isinstance(content_type, str) and content_type.startswith("text/")
-        ):
-            try:
-                source_text = content.decode("utf-8")
-            except UnicodeDecodeError as error:
-                raise ValueError(f"Text artifact '{artifact_id}' is not valid UTF-8.") from error
-            if not source_text.strip():
-                raise ValueError(f"Text artifact '{artifact_id}' is empty.")
+        normalized = normalize_artifact(artifact_store, artifact_id)
+        if normalized.modality == "text":
+            if not isinstance(normalized.content, str):
+                raise RuntimeError("Normalized text content is missing.")
             return {
                 "artifact_id": artifact_id,
                 "source_artifact_id": artifact_id,
                 "modality": "text",
-                "normalized_text": source_text,
+                "normalized_text": normalized.content,
             }
 
-        if not isinstance(content_type, str):
-            raise ValueError(f"Artifact '{artifact_id}' has no content type.")
-
-        if content_type in _AUDIO_TYPES or (
-            content_type == "application/octet-stream" and suffix in _AUDIO_SUFFIXES
-        ):
-            audio_suffix = suffix if suffix in _AUDIO_SUFFIXES else _AUDIO_TYPES[content_type]
-            if transcriber is None:
+        if normalized.modality == "audio":
+            if processors is None:
                 raise RuntimeError("Audio transcription is not configured for the maintenance workflow.")
-            transcript = _transcribe_artifact(content, audio_suffix, language, transcriber)
+            if not isinstance(normalized.content, bytes):
+                raise RuntimeError("Normalized audio content is missing.")
+            request = normalized.request.model_copy(update={"options": {"language": language}})
+            result = processors.execute("audio.transcribe", request, normalized.content)
+            if not isinstance(result.output, TranscriptOutput):
+                raise RuntimeError("Audio transcription returned an unexpected output type.")
             return {
                 "artifact_id": artifact_id,
                 "source_artifact_id": artifact_id,
                 "modality": "audio",
-                "normalized_text": transcript,
+                "normalized_text": result.output.text,
+                "processor_result": result.model_dump(mode="json"),
             }
 
-        image_type = _IMAGE_TYPES.get(content_type)
-        if image_type is None and content_type == "application/octet-stream":
-            image_type = {
-                ".jpg": ("image/jpeg", ".jpg"),
-                ".jpeg": ("image/jpeg", ".jpg"),
-                ".png": ("image/png", ".png"),
-                ".webp": ("image/webp", ".webp"),
-            }.get(suffix)
-        if image_type is not None:
-            if not content:
-                raise ValueError(f"Image artifact '{artifact_id}' is empty.")
+        if normalized.modality == "image":
+            if not isinstance(normalized.content, bytes):
+                raise RuntimeError("Normalized image content is missing.")
             return {
                 "artifact_id": artifact_id,
                 "source_artifact_id": artifact_id,
                 "modality": "image",
-                "image_content": content,
-                "image_content_type": image_type[0],
+                "image_content": normalized.content,
+                "processor_input": normalized.request,
             }
 
-        raise ValueError(f"Artifact '{artifact_id}' has unsupported modality '{content_type}'.")
+        raise RuntimeError(f"Unsupported normalized modality '{normalized.modality}'.")
 
     def extract_text(state: MaintenanceExtractionState) -> dict[str, str]:
         output = text_model(_extraction_prompt(state["normalized_text"]))
@@ -174,19 +135,28 @@ def build_maintenance_extraction_graph(
         return {"model_output": output}
 
     def extract_image(state: MaintenanceExtractionState) -> dict[str, Any]:
-        if image_model is None:
+        if processors is None or not processors.has("image.vision"):
             raise RuntimeError("An image-capable model is not configured for the maintenance workflow.")
         image_content = state.get("image_content")
         if image_content is None:
             raise RuntimeError("Normalized image content is missing.")
-        output = image_model(
-            _extraction_prompt(image_source=True),
-            image_content,
-            state["image_content_type"],
+        request = state["processor_input"].model_copy(
+            update={
+                "options": {
+                    **state["processor_input"].options,
+                    **(processor_context or {}),
+                    "prompt": _extraction_prompt(image_source=True),
+                }
+            }
         )
-        if not isinstance(output, str):
-            raise RuntimeError("Maintenance image model returned a non-text response.")
-        return {"model_output": output, "image_content": None}
+        result = processors.execute("image.vision", request, image_content)
+        if not isinstance(result.output, GeneratedTextOutput):
+            raise RuntimeError("Vision processor returned an unexpected output type.")
+        return {
+            "model_output": result.output.text,
+            "image_content": None,
+            "processor_result": result.model_dump(mode="json"),
+        }
 
     def validate_output(state: MaintenanceExtractionState) -> dict[str, dict[str, Any]]:
         try:
@@ -309,30 +279,3 @@ def _contains_date(value: date, source_text: str) -> bool:
         f"{value.day}-{value.month}-{value.year % 100:02d}",
     }
     return any(form in source_text for form in date_forms)
-
-
-def _transcribe_artifact(
-    content: bytes,
-    suffix: str,
-    language: str | None,
-    transcriber: TranscriptionTool,
-) -> str:
-    temporary_path: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temporary_file:
-            temporary_path = temporary_file.name
-            temporary_file.write(content)
-        response_text = transcriber(json.dumps({"audio_path": temporary_path, "language": language}))
-        try:
-            response = json.loads(response_text)
-        except json.JSONDecodeError as error:
-            raise RuntimeError("Audio transcription returned invalid JSON.") from error
-        if not isinstance(response, dict) or not isinstance(response.get("text"), str):
-            raise RuntimeError("Audio transcription response must contain a text field.")
-        transcript = response["text"].strip()
-        if not transcript:
-            raise RuntimeError("Audio transcription returned an empty transcript.")
-        return transcript
-    finally:
-        if temporary_path:
-            Path(temporary_path).unlink(missing_ok=True)

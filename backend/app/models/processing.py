@@ -127,17 +127,27 @@ class VisualAnalysisOutput(BaseModel):
     observations: list[VisualObservation] = Field(default_factory=list)
 
 
+class GeneratedTextOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["generated_text"] = "generated_text"
+    text: str
+
+
 ProcessorOutput = Annotated[
-    TranscriptOutput | OCRTextOutput | VisualAnalysisOutput,
+    TranscriptOutput | OCRTextOutput | VisualAnalysisOutput | GeneratedTextOutput,
     Field(discriminator="kind"),
 ]
 
 
-class ProcessorResult(BaseModel):
+class ProcessorExecution(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["1.0"] = "1.0"
-    source_artifact: ArtifactReference
     processor: ProcessorMetadata
     output: ProcessorOutput
+
+
+class ProcessorResult(ProcessorExecution):
+    schema_version: Literal["1.0"] = "1.0"
+    source_artifact: ArtifactReference
     output_artifact: ArtifactReference | None = None

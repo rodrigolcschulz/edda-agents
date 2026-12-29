@@ -54,9 +54,19 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
   qualquer mídia ou formato.
 - A transcrição de áudio já existe como tool reutilizável em
   `POST /v1/tools/transcribe`.
-- `build_maintenance_extraction_graph` ainda combina resolução/roteamento de
-  modalidade, invocação de transcrição ou modelo visual, prompt de domínio e
-  validação do contrato de manutenção.
+- `normalize_artifact` em `backend/app/processors/artifacts.py` resolve e
+  normaliza a modalidade antes de qualquer regra de negócio.
+- `ProcessorRegistry` registra adapters reutilizáveis. A transcrição é
+  implementada por `AudioTranscriptionProcessor`; o mesmo objeto atende
+  `POST /v1/tools/transcribe` e o workflow.
+- `VisionModelProcessor` separa a chamada multimodal do workflow. O workflow
+  fornece o prompt de domínio e continua responsável pelo contrato e validação
+  da extração de manutenção.
+- Ainda não há um backend OCR dedicado registrado; ele poderá ser adicionado
+  como outro processor sem mover regras de negócio para o provider.
+- O grafo de manutenção ainda escolhe qual processor chamar e mantém os prompts
+  e validadores de domínio; a configuração desses passos no runtime geral é
+  trabalho da etapa 3.
 - `POST /v1/maintenance/extractions` é uma API de domínio e pode continuar
   existindo como fachada compatível para o workflow de manutenção.
 - `POST /v1/workflows/run` executa apenas um caminho linear com nós `agent` e
@@ -73,11 +83,11 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
    - [x] Manter os limites de formato, tamanho, privacidade e acesso no artifact
      store/API, sem duplicar validações de upload em cada workflow.
 2. **Expor processadores como capacidades independentes**
-   - [ ] Manter transcrição como capacidade reutilizável e separar OCR/análise
+   - [x] Manter transcrição como capacidade reutilizável e separar OCR/análise
      visual da lógica de manutenção.
-   - [ ] Separar a seleção/normalização de modalidade das instruções de
+   - [x] Separar a seleção/normalização de modalidade das instruções de
      extração de negócio.
-   - [ ] Evitar duplicar a mesma lógica entre endpoints de tools e workflows;
+   - [x] Evitar duplicar a mesma lógica entre endpoints de tools e workflows;
      ambos devem chamar os mesmos adaptadores registrados.
 3. **Evoluir o contrato e runtime de workflows**
    - [ ] Definir nós configuráveis para processamento/transformação e extração
@@ -115,6 +125,15 @@ Os modelos validam a estrutura e a consistência desses metadados, não os bytes
 formatos ou limites de upload, que continuam sob responsabilidade da API e do
 artifact store. A ligação desses contratos aos processadores/runtime será feita
 nas próximas etapas.
+
+A etapa 2 usa esses contratos nos adapters em
+`backend/app/processors/`: `artifacts.py` resolve modalidade e constrói a
+referência tipada; `audio.py` adapta a tool de transcrição para a saída tipada,
+mantendo o formato legado da API; `vision.py` isola a invocação do modelo
+multimodal; e `registry.py` registra e executa processors por nome. A seleção
+de modalidade e os prompts de manutenção não fazem parte dos adapters. A
+implementação de um engine OCR dedicado continua em aberto, pois o repositório
+ainda não possui um provider OCR.
 
 ## Roadmap priorizado
 

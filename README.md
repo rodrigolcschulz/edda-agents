@@ -28,14 +28,13 @@ saída adequados ao seu domínio. Áudio, imagem e texto podem exigir processado
 diferentes; todos devem preservar a referência ao artifact original e a
 proveniência das evidências.
 
-**Estado atual:** a ingestão de artifacts e a transcrição já têm partes
-reutilizáveis, mas o roteamento por modalidade e a extração semântica ainda estão
-acoplados ao grafo de manutenção. O executor geral de workflows suporta somente
-fluxos lineares com nós `agent` e `tool`. O próximo passo é desacoplar essas
-camadas e representar manutenção como workflow de referência, mantendo a API
-específica existente compatível durante a transição. O [roadmap do extractor de
-manutenção](docs/maintenance-service-extractor-roadmap.md) registra o estado e
-os passos dessa evolução.
+**Estado atual:** a normalização de artifacts e os adapters de transcrição e
+visão já são capacidades separadas; os prompts e o schema de extração continuam
+específicos do workflow de manutenção. O executor geral de workflows suporta
+somente fluxos lineares com nós `agent` e `tool`, portanto ainda falta expressar
+esses processadores como nós configuráveis no builder/runtime. O [roadmap do
+workflow de manutenção](docs/maintenance-service-extractor-roadmap.md) registra
+o estado e os próximos passos, preservando a API específica durante a transição.
 
 ---
 
@@ -164,6 +163,7 @@ Todas as tabelas com `tenant_id` + Row Level Security (RLS) no Postgres.
 - [x] Canvas visual de workflows lineares com seleção, adição, remoção, reordenação e gerenciamento de workflows salvos.
 - [x] Catálogo de tools com metadados e seletor dinâmico de nós `tool` no canvas (`GET /v1/tools`).
 - [x] Persistência de artefatos e referências aos arquivos de entrada em MinIO/S3, com metadados e vínculos aos runs no Postgres.
+- [x] Normalização de artifacts e adapters registrados para transcrição e invocação de visão, compartilhando transcrição entre API e workflow.
 - [~] Workflow de referência para extração de manutenção automotiva em texto, áudio e imagem; a execução ainda usa um grafo especializado em vez do executor geral ([roadmap](docs/maintenance-service-extractor-roadmap.md)).
 - [ ] Desacoplar processadores multimodais e extração estruturada em capacidades reutilizáveis, configuráveis por workflow.
 - [ ] Branching, transforms, conditions e approvals no canvas.

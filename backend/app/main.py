@@ -33,13 +33,23 @@ from app.models.maintenance import (
     MaintenanceExtractionRequest,
     MaintenanceExtractionRunResponse,
 )
-from app.models.workflow import Artifact, WorkflowExecutionRequest, WorkflowRunResponse
+from app.models.workflow import (
+    Artifact,
+    WorkflowDefinition,
+    WorkflowDraftResponse,
+    WorkflowExecutionRequest,
+    WorkflowRunResponse,
+    WorkflowSummary,
+)
+from app.models.processing import ProcessorInput
 from app.observability.langfuse import LangfuseClient
 from app.observability.runs import RunStore
+from app.processors.audio import AudioTranscriptionProcessor
+from app.processors.registry import ProcessorRegistry
+from app.processors.vision import VisionModelProcessor
 from app.tools.registry import ToolRegistry
 from app.tools.sandbox import SandboxedTool
 from app.tools.transcription import FasterWhisperTranscriptionTool
-from app.models.workflow import WorkflowDefinition, WorkflowDraftResponse, WorkflowSummary
 from app.workflows.store import WorkflowDefinitionStore
 
 checkpointer: PostgresCheckpointer | None = None
@@ -150,6 +160,9 @@ tools.register(
         output_type="transcript",
     ),
 )
+audio_transcription_processor = AudioTranscriptionProcessor(lambda argument: tools.execute("transcribe", argument))
+processor_registry = ProcessorRegistry()
+processor_registry.register("audio.transcribe", audio_transcription_processor)
 runtime = AgentRuntime(
     tools=tools,
     memory=InMemoryStore(),
@@ -314,8 +327,8 @@ async def transcribe_upload(audio: UploadFile = File(...), language: str | None 
             allowed_types=_AUDIO_TYPES,
             require_storage=False,
         ) as (temporary_path, source_artifact):
-            argument = json.dumps({"audio_path": temporary_path, "language": language})
-            response = json.loads(tools.execute("transcribe", argument))
+            execution = audio_transcription_processor.process_file(temporary_path, language)
+            response = audio_transcription_processor.legacy_response(execution)
             if source_artifact:
                 response["source_artifact_id"] = source_artifact["id"]
             return response
@@ -336,23 +349,65 @@ def _record_maintenance_generation(
     run_id: str,
     trace_id: str,
     started_at: float,
+    name: str = "maintenance-extraction",
+    metadata: dict[str, str] | None = None,
 ) -> None:
     def record() -> None:
         try:
             _maintenance_tracer.record_generation(
-                name="maintenance-extraction",
+                name=name,
                 input_text=prompt,
                 output_text=response.content,
                 model=model_name,
                 trace_id=trace_id,
                 duration_ms=(perf_counter() - started_at) * 1000,
                 usage=response.usage,
-                metadata={"run_id": run_id, "contract_version": "1.0"},
+                metadata=metadata or {"run_id": run_id, "contract_version": "1.0"},
             )
         except RuntimeError:
             logger.warning("Langfuse tracing failed for maintenance extraction run %s.", run_id, exc_info=True)
 
     Thread(target=record, name="maintenance-extraction-trace", daemon=True).start()
+
+
+def _generate_vision_output(
+    processor_input: ProcessorInput,
+    prompt: str,
+    image: bytes,
+    content_type: str,
+) -> str:
+    if _maintenance_vision_model is None:
+        raise RuntimeError("MAINTENANCE_VISION_MODEL is not configured.")
+    run_id = processor_input.options.get("run_id")
+    trace_id = processor_input.options.get("trace_id")
+    if not isinstance(run_id, str) or not isinstance(trace_id, str):
+        raise RuntimeError("Vision processing run and trace context are missing.")
+    started_at = perf_counter()
+    response = _maintenance_vision_model.generate_with_image(prompt, image, content_type)
+    if len(response.content.encode("utf-8")) > _MAX_MAINTENANCE_RESPONSE_BYTES:
+        raise MaintenanceExtractionOutputError("Vision model output exceeds the 1 MiB response limit.")
+    _record_maintenance_generation(
+        prompt=prompt,
+        response=response,
+        model_name=_maintenance_vision_model.model,
+        run_id=run_id,
+        trace_id=trace_id,
+        started_at=started_at,
+        name="image-vision",
+        metadata={"run_id": run_id, "processor": "image.vision"},
+    )
+    return response.content
+
+
+if _maintenance_vision_model is not None:
+    processor_registry.register(
+        "image.vision",
+        VisionModelProcessor(
+            _generate_vision_output,
+            provider="ollama",
+            model=_maintenance_vision_model.model,
+        ),
+    )
 
 
 def _maintenance_model_call(
@@ -394,28 +449,11 @@ def _invoke_maintenance_graph(
             trace_id=trace_id,
         )
 
-    def image_model(prompt: str, image: bytes, content_type: str) -> str:
-        if _maintenance_vision_model is None:
-            raise RuntimeError("MAINTENANCE_VISION_MODEL is not configured.")
-        started_at = perf_counter()
-        response = _maintenance_vision_model.generate_with_image(prompt, image, content_type)
-        if len(response.content.encode("utf-8")) > _MAX_MAINTENANCE_RESPONSE_BYTES:
-            raise MaintenanceExtractionOutputError("Maintenance model output exceeds the 1 MiB response limit.")
-        _record_maintenance_generation(
-            prompt=prompt,
-            response=response,
-            model_name=_maintenance_vision_model.model,
-            run_id=run_id,
-            trace_id=trace_id,
-            started_at=started_at,
-        )
-        return response.content
-
     graph = build_maintenance_extraction_graph(
         text_model,
         store,
-        transcriber=lambda argument: tools.execute("transcribe", argument),
-        image_model=image_model,
+        processors=processor_registry,
+        processor_context={"run_id": run_id, "trace_id": trace_id},
     )
     graph_input: dict[str, Any]
     if request.text is not None:

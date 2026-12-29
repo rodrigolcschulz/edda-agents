@@ -1,3 +1,4 @@
+from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,9 @@ from app.graph.maintenance_extraction import (
     MaintenanceExtractionOutputError,
     build_maintenance_extraction_graph,
 )
+from app.processors.audio import AudioTranscriptionProcessor
+from app.processors.registry import ProcessorRegistry
+from app.processors.vision import VisionModelProcessor
 
 
 class MemoryArtifactStore:
@@ -28,6 +32,9 @@ class MemoryArtifactStore:
             "kind": kind,
             "content_type": content_type,
             "filename": filename,
+            "size_bytes": len(content),
+            "sha256": sha256(content).hexdigest(),
+            "metadata": {},
         }
         self.content[artifact_id] = content
 
@@ -98,12 +105,20 @@ def test_transcribes_audio_artifact_and_preserves_source_reference() -> None:
         temporary_paths.append(audio_path)
         assert audio_path.read_bytes() == audio_content
         assert request["language"] == "pt"
-        return json.dumps({"text": "Trocar o filtro. Custo total de 650 reais."})
+        return json.dumps(
+            {
+                "type": "transcript",
+                "text": "Trocar o filtro. Custo total de 650 reais.",
+                "language": "pt",
+            }
+        )
 
+    processors = ProcessorRegistry()
+    processors.register("audio.transcribe", AudioTranscriptionProcessor(transcribe))
     graph = build_maintenance_extraction_graph(
         lambda _prompt: _valid_output(),
         store,
-        transcriber=transcribe,
+        processors=processors,
     )
 
     result = graph.invoke({"artifact_id": artifact_id, "language": "pt"})
@@ -111,6 +126,8 @@ def test_transcribes_audio_artifact_and_preserves_source_reference() -> None:
     assert result["modality"] == "audio"
     assert result["normalized_text"] == "Trocar o filtro. Custo total de 650 reais."
     assert result["source_artifact_id"] == artifact_id
+    assert result["processor_result"]["source_artifact"]["artifact_id"] == artifact_id
+    assert result["processor_result"]["output"]["kind"] == "transcript"
     assert len(temporary_paths) == 1
     assert not temporary_paths[0].exists()
 
@@ -120,16 +137,21 @@ def test_extracts_image_artifact_with_vision_model() -> None:
     artifact_id = "9bea97b5-2377-42f0-a3c5-0beb78f8cb89"
     image_content = b"\xff\xd8\xffimage"
     store.add(artifact_id, "image/jpeg", image_content, "receipt.jpg")
-    received: list[tuple[bytes, str]] = []
+    received: list[tuple[bytes, str, str, str]] = []
 
-    def vision_model(_prompt: str, image: bytes, content_type: str) -> str:
-        received.append((image, content_type))
+    def vision_model(request, prompt: str, image: bytes, content_type: str) -> str:
+        received.append((image, content_type, prompt, request.source_artifact.artifact_id.hex))
         return _valid_output()
 
+    processors = ProcessorRegistry()
+    processors.register(
+        "image.vision",
+        VisionModelProcessor(vision_model, provider="test", model="test-vision"),
+    )
     graph = build_maintenance_extraction_graph(
         lambda _prompt: _valid_output(),
         store,
-        image_model=vision_model,
+        processors=processors,
     )
 
     result = graph.invoke({"artifact_id": artifact_id})
@@ -137,7 +159,10 @@ def test_extracts_image_artifact_with_vision_model() -> None:
     assert result["modality"] == "image"
     assert result["source_artifact_id"] == artifact_id
     assert result["image_content"] is None
-    assert received == [(image_content, "image/jpeg")]
+    assert received[0][0:2] == (image_content, "image/jpeg")
+    assert "attached image" in received[0][2]
+    assert received[0][3] == artifact_id.replace("-", "")
+    assert result["processor_result"]["source_artifact"]["artifact_id"] == artifact_id
 
 
 def test_rejects_missing_input_and_invalid_model_output() -> None:
