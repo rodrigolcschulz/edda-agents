@@ -1,8 +1,12 @@
+import json
+
+import pytest
+
 from app.graph.runtime import AgentRuntime
 from app.graph.hello import ModelResponse
 from app.graph.workflow import WorkflowRuntime
 from app.memory.store import InMemoryStore
-from app.models.agent import AgentDefinition
+from app.models.agent import AgentDefinition, ToolDescriptor
 from app.models.workflow import WorkflowDefinition, WorkflowEdge, WorkflowNode
 from app.tools.registry import ToolRegistry
 
@@ -172,3 +176,262 @@ def test_rejects_non_linear_workflow() -> None:
         assert "linear" in str(error)
     else:
         raise AssertionError("Expected non-linear workflow to be rejected")
+
+
+def test_validates_workflow_input_schema_before_running_nodes() -> None:
+    calls: list[str] = []
+    agent = AgentDefinition(id="agent", name="Agent", system_prompt="Help.")
+    runtime = AgentRuntime(
+        tools=ToolRegistry(),
+        memory=InMemoryStore(),
+        model=lambda prompt: calls.append(prompt) or "answer",
+    )
+    workflow = WorkflowDefinition(
+        id="input-contract",
+        name="Input contract",
+        nodes=[WorkflowNode(id="step", kind="agent", agent_id="agent")],
+        entry_node="step",
+        output_node="step",
+        input_schema={
+            "type": "object",
+            "properties": {"problem": {"type": "string"}},
+            "required": ["problem"],
+            "additionalProperties": False,
+        },
+    )
+
+    with pytest.raises(ValueError, match="Workflow input does not match"):
+        WorkflowRuntime(runtime, lambda _: agent).run(workflow, {"unexpected": True})
+
+    assert calls == []
+
+
+def test_rejects_forward_node_references_before_running_workflow() -> None:
+    calls: list[str] = []
+    agent = AgentDefinition(id="agent", name="Agent", system_prompt="Help.")
+    runtime = AgentRuntime(
+        tools=ToolRegistry(),
+        memory=InMemoryStore(),
+        model=lambda prompt: calls.append(prompt) or "answer",
+    )
+    workflow = WorkflowDefinition(
+        id="forward-reference",
+        name="Forward reference",
+        nodes=[
+            WorkflowNode(
+                id="first",
+                kind="agent",
+                agent_id="agent",
+                input_mapping={"later": "second"},
+            ),
+            WorkflowNode(id="second", kind="agent", agent_id="agent"),
+        ],
+        edges=[WorkflowEdge(source_node_id="first", target_node_id="second")],
+        entry_node="first",
+        output_node="second",
+    )
+
+    with pytest.raises(ValueError, match="before it is available"):
+        WorkflowRuntime(runtime, lambda _: agent).run(workflow, {"problem": "hello"})
+
+    assert calls == []
+
+
+def test_agent_node_validates_structured_extraction_output() -> None:
+    expected = {"services": ["replace filter"]}
+    agent = AgentDefinition(id="extractor", name="Extractor", system_prompt="Return JSON.")
+    runtime = AgentRuntime(
+        tools=ToolRegistry(),
+        memory=InMemoryStore(),
+        model=lambda _prompt: json.dumps(expected),
+    )
+    workflow = WorkflowDefinition(
+        id="structured-extraction",
+        name="Structured extraction",
+        nodes=[
+            WorkflowNode(
+                id="extract",
+                kind="agent",
+                agent_id="extractor",
+                output_schema={
+                    "type": "object",
+                    "properties": {"services": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["services"],
+                    "additionalProperties": False,
+                },
+            )
+        ],
+        entry_node="extract",
+        output_node="extract",
+    )
+
+    result = WorkflowRuntime(runtime, lambda _: agent).run(workflow, {"text": "Replace filter."})
+
+    assert json.loads(result.output.content) == expected
+
+
+def test_tool_node_uses_registered_input_and_output_contracts() -> None:
+    tools = ToolRegistry()
+    tools.register(
+        "normalize",
+        lambda argument: json.dumps({"normalized": json.loads(argument)["payload"]["text"].upper()}),
+        ToolDescriptor(
+            name="normalize",
+            display_name="Normalize",
+            description="Normalizes text.",
+            source="native",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "payload": {
+                        "type": "object",
+                        "properties": {"text": {"type": "string"}},
+                        "required": ["text"],
+                        "additionalProperties": False,
+                    }
+                },
+                "required": ["payload"],
+                "additionalProperties": False,
+            },
+            output_type="normalized-text",
+            output_schema={
+                "type": "object",
+                "properties": {"normalized": {"type": "string"}},
+                "required": ["normalized"],
+                "additionalProperties": False,
+            },
+        ),
+    )
+    runtime = AgentRuntime(tools=tools, memory=InMemoryStore(), model=lambda _prompt: "unused")
+    workflow = WorkflowDefinition(
+        id="tool-contracts",
+        name="Tool contracts",
+        nodes=[
+            WorkflowNode(
+                id="normalize",
+                kind="tool",
+                tool_name="normalize",
+                input_mapping={"payload": "input"},
+            )
+        ],
+        entry_node="normalize",
+        output_node="normalize",
+    )
+
+    unused_agent = AgentDefinition(id="unused", name="Unused", system_prompt="Unused.")
+    result = WorkflowRuntime(runtime, lambda _: unused_agent, tools=tools).run(
+        workflow,
+        {"text": "service"},
+    )
+
+    assert result.output.type == "normalized-text"
+    assert json.loads(result.output.content) == {"normalized": "SERVICE"}
+
+
+def test_rejects_invalid_node_schema_and_external_schema_references() -> None:
+    with pytest.raises(ValueError, match="valid JSON Schema"):
+        WorkflowNode(
+            id="invalid",
+            kind="agent",
+            agent_id="agent",
+            output_schema={"type": "not-a-json-schema-type"},
+        )
+
+    with pytest.raises(ValueError, match="local JSON Schema references"):
+        WorkflowNode(
+            id="external-ref",
+            kind="agent",
+            agent_id="agent",
+            output_schema={"$ref": "https://example.invalid/schema.json"},
+        )
+
+
+def test_rejects_invalid_tool_output_before_running_following_node() -> None:
+    tools = ToolRegistry()
+    tool_calls: list[str] = []
+    tools.register(
+        "extract",
+        lambda _argument: tool_calls.append("extract") or '{"valid":false}',
+        ToolDescriptor(
+            name="extract",
+            display_name="Extract",
+            description="Returns structured extraction.",
+            source="native",
+            output_type="result",
+            output_schema={
+                "type": "object",
+                "properties": {"valid": {"const": True}},
+                "required": ["valid"],
+            },
+        ),
+    )
+    agent_calls: list[str] = []
+    agents = {
+        "next": AgentDefinition(id="next", name="Next", system_prompt="Use extracted data.")
+    }
+    runtime = AgentRuntime(
+        tools=tools,
+        memory=InMemoryStore(),
+        model=lambda prompt: agent_calls.append(prompt) or "answer",
+    )
+    workflow = WorkflowDefinition(
+        id="invalid-output",
+        name="Invalid output",
+        nodes=[
+            WorkflowNode(id="extract", kind="tool", tool_name="extract"),
+            WorkflowNode(
+                id="next",
+                kind="agent",
+                agent_id="next",
+                input_mapping={"extraction": "extract"},
+            ),
+        ],
+        edges=[WorkflowEdge(source_node_id="extract", target_node_id="next")],
+        entry_node="extract",
+        output_node="next",
+    )
+
+    with pytest.raises(ValueError, match="Output from workflow node 'extract' does not match"):
+        WorkflowRuntime(runtime, agents.__getitem__, tools=tools).run(workflow, {"text": "source"})
+
+    assert tool_calls == ["extract"]
+    assert agent_calls == []
+
+
+def test_rejects_invalid_tool_input_before_calling_tool() -> None:
+    tools = ToolRegistry()
+    calls: list[str] = []
+    tools.register(
+        "requires-text",
+        lambda argument: calls.append(argument) or "done",
+        ToolDescriptor(
+            name="requires-text",
+            display_name="Requires text",
+            description="Requires a text property.",
+            source="native",
+            input_schema={
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+                "additionalProperties": False,
+            },
+            output_type="result",
+        ),
+    )
+    runtime = AgentRuntime(tools=tools, memory=InMemoryStore(), model=lambda _prompt: "unused")
+    workflow = WorkflowDefinition(
+        id="invalid-tool-input",
+        name="Invalid tool input",
+        nodes=[WorkflowNode(id="tool", kind="tool", tool_name="requires-text")],
+        entry_node="tool",
+        output_node="tool",
+    )
+
+    with pytest.raises(ValueError, match="Input to workflow node 'tool' does not match"):
+        WorkflowRuntime(runtime, lambda _: AgentDefinition(
+            id="unused",
+            name="Unused",
+            system_prompt="Unused.",
+        ), tools=tools).run(workflow, {"unexpected": True})
+
+    assert calls == []

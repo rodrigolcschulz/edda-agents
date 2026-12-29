@@ -1,10 +1,13 @@
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.models.json_schema import validate_schema_definition
 
 
 WorkflowNodeKind = Literal["agent", "tool"]
+JsonSchema = dict[str, Any]
 
 
 class WorkflowNode(BaseModel):
@@ -13,8 +16,24 @@ class WorkflowNode(BaseModel):
     agent_id: str | None = None
     tool_name: str | None = None
     input_mapping: dict[str, str] = Field(default_factory=dict)
+    input_schema: JsonSchema | None = None
+    output_schema: JsonSchema | None = None
     config: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("input_schema", "output_schema")
+    @classmethod
+    def validate_contract_schema(cls, value: JsonSchema | None) -> JsonSchema | None:
+        if value is not None:
+            validate_schema_definition(value, "Workflow node schema")
+        return value
+
+    @model_validator(mode="after")
+    def validate_node_kind(self) -> "WorkflowNode":
+        if self.kind == "agent" and (self.agent_id is None or self.tool_name is not None):
+            raise ValueError("Agent workflow nodes require agent_id and must not define tool_name.")
+        if self.kind == "tool" and (self.tool_name is None or self.agent_id is not None):
+            raise ValueError("Tool workflow nodes require tool_name and must not define agent_id.")
+        return self
 
 class WorkflowEdge(BaseModel):
     source_node_id: str
@@ -29,6 +48,14 @@ class WorkflowDefinition(BaseModel):
     edges: list[WorkflowEdge] = Field(default_factory=list)
     entry_node: str
     output_node: str
+    input_schema: JsonSchema | None = None
+
+    @field_validator("input_schema")
+    @classmethod
+    def validate_input_schema(cls, value: JsonSchema | None) -> JsonSchema | None:
+        if value is not None:
+            validate_schema_definition(value, "Workflow input_schema")
+        return value
 
 
 class WorkflowDraftResponse(BaseModel):

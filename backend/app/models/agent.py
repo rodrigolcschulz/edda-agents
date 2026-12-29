@@ -1,7 +1,9 @@
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.models.json_schema import validate_schema_definition
 
 
 class RuleStage(StrEnum):
@@ -28,8 +30,16 @@ class ToolDescriptor(BaseModel):
     source: Literal["native", "sandbox", "mcp"]
     input_schema: dict[str, Any] = Field(default_factory=dict)
     output_type: str
+    output_schema: dict[str, Any] | None = None
     requires_confirmation: bool = False
     mcp_server_id: str | None = None
+
+    @field_validator("input_schema", "output_schema")
+    @classmethod
+    def validate_contract_schema(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            validate_schema_definition(value, "Tool schema")
+        return value
 
 
 class McpServerDefinition(BaseModel):

@@ -88,6 +88,7 @@ type ToolDescriptor = {
   source: "native" | "sandbox" | "mcp";
   input_schema: Record<string, unknown>;
   output_type: string;
+  output_schema?: Record<string, unknown> | null;
   requires_confirmation: boolean;
   mcp_server_id: string | null;
 };
@@ -100,6 +101,7 @@ type SavedWorkflowResponse = {
     edges: { source_node_id: string; target_node_id: string }[];
     entry_node: string;
     output_node: string;
+    input_schema?: Record<string, unknown> | null;
   };
   version: number;
 };
@@ -124,7 +126,15 @@ type BuilderNode = {
 
 type WorkspaceSection = "builder" | "workflow" | "maintenance" | "definition" | "memory" | "trace" | "agents";
 type AgentSummary = { id: string; name: string; version: number };
-type WorkflowDraftNode = { id: string; kind?: "agent" | "tool"; agent_id?: string; tool_name?: string; input_mapping?: Record<string, string> };
+type WorkflowDraftNode = {
+  id: string;
+  kind?: "agent" | "tool";
+  agent_id?: string;
+  tool_name?: string;
+  input_mapping?: Record<string, string>;
+  input_schema?: Record<string, unknown> | null;
+  output_schema?: Record<string, unknown> | null;
+};
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
@@ -199,6 +209,7 @@ export default function App() {
   const [tools, setTools] = useState<ToolDescriptor[]>([]);
   const [workflowInput, setWorkflowInput] = useState("A empresa precisa criar um pipeline diário de dados de vendas a partir de arquivos CSV. O processo deve validar, deduplicar, enriquecer e disponibilizar os dados aprovados para relatórios.");
   const [workflowName, setWorkflowName] = useState("Planejamento do ETL de vendas");
+  const [workflowInputSchema, setWorkflowInputSchema] = useState<Record<string, unknown> | null>(null);
   const [workflowNodes, setWorkflowNodes] = useState<WorkflowDraftNode[]>([
     { id: "node-1", agent_id: "project-manager" },
     { id: "node-2", agent_id: "data-architect" },
@@ -418,11 +429,14 @@ export default function App() {
         id: node.id,
         kind: node.kind ?? "agent",
         ...(node.kind === "tool" ? { tool_name: node.tool_name } : { agent_id: node.agent_id }),
+        ...(node.input_schema !== undefined ? { input_schema: node.input_schema } : {}),
+        ...(node.output_schema !== undefined ? { output_schema: node.output_schema } : {}),
         ...(index === 0 ? {} : { input_mapping: { previous_artifact: workflowNodes[index - 1].id, source_problem: "input" } }),
       })),
       edges: workflowNodes.slice(1).map((node, index) => ({ source_node_id: workflowNodes[index].id, target_node_id: node.id })),
       entry_node: workflowNodes[0].id,
       output_node: workflowNodes[workflowNodes.length - 1].id,
+      ...(workflowInputSchema !== null ? { input_schema: workflowInputSchema } : {}),
     };
   }
 
@@ -439,6 +453,7 @@ export default function App() {
       if (!result.ok) throw new Error(`Não foi possível salvar o workflow (HTTP ${result.status}).`);
       const saved = await result.json() as SavedWorkflowResponse;
       setWorkflowName(saved.workflow.name);
+      setWorkflowInputSchema(saved.workflow.input_schema ?? null);
       setWorkflowNodes(saved.workflow.nodes);
       setSavedWorkflows((current) => {
         const summary = { id: saved.workflow.id, name: saved.workflow.name, version: saved.version };
@@ -459,6 +474,7 @@ export default function App() {
       if (!result.ok) throw new Error(`Não foi possível carregar o workflow (HTTP ${result.status}).`);
       const saved = await result.json() as SavedWorkflowResponse;
       setWorkflowName(saved.workflow.name);
+      setWorkflowInputSchema(saved.workflow.input_schema ?? null);
       setWorkflowNodes(saved.workflow.nodes);
       setWorkflowResponse(null);
       setWorkflowSaveState("idle");

@@ -37,6 +37,12 @@ class ToolRegistry:
     def list_descriptors(self) -> list[ToolDescriptor]:
         return sorted(self._descriptors.values(), key=lambda descriptor: descriptor.name)
 
+    def get_descriptor(self, name: str) -> ToolDescriptor:
+        try:
+            return self._descriptors[name]
+        except KeyError as error:
+            raise ValueError(f"Tool '{name}' is not registered.") from error
+
     def execute(self, name: str, argument: str) -> str:
         try:
             if name in self._sandboxed_tools:

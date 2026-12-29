@@ -65,13 +65,15 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
 - Ainda não há um backend OCR dedicado registrado; ele poderá ser adicionado
   como outro processor sem mover regras de negócio para o provider.
 - O grafo de manutenção ainda escolhe qual processor chamar e mantém os prompts
-  e validadores de domínio; a configuração desses passos no runtime geral é
-  trabalho da etapa 3.
+  e validadores de domínio; a seleção direta desses processors pelo runtime
+  geral e a migração do fluxo ficam para as etapas 4 e 5.
 - `POST /v1/maintenance/extractions` é uma API de domínio e pode continuar
   existindo como fachada compatível para o workflow de manutenção.
 - `POST /v1/workflows/run` executa apenas um caminho linear com nós `agent` e
-  `tool`; ainda não representa diretamente processadores/transformações,
-  validação por schema ou revisão humana como nós configuráveis.
+  `tool`. Os contratos JSON Schema são validados no input do workflow e dos
+  nós, e no output dos nós; referências estáticas a `input` ou a nós anteriores
+  são verificadas antes da execução. Ainda não há nós específicos de processor,
+  transformação, validação ou revisão humana.
 
 ### Plano de desacoplamento
 
@@ -90,12 +92,15 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
    - [x] Evitar duplicar a mesma lógica entre endpoints de tools e workflows;
      ambos devem chamar os mesmos adaptadores registrados.
 3. **Evoluir o contrato e runtime de workflows**
-   - [ ] Definir nós configuráveis para processamento/transformação e extração
-     estruturada, ou documentar por que um nó `tool` tipado cobre esses casos.
-   - [ ] Validar contratos de entrada/saída e referências entre nós antes de
-     executar.
-   - [ ] Evoluir além do caminho linear somente quando os casos de branching,
-     condições ou revisão humana forem suportados ponta a ponta pelo runtime.
+   - [x] Decidir que processors e transforms determinísticos são expostos como
+     tools tipadas, enquanto extração estruturada é um nó `agent` com contrato
+     de saída; não criar tipos de nó duplicados nesta etapa.
+   - [x] Validar schemas JSON de entrada/saída e referências estáticas entre nós
+     antes de chamar cada etapa.
+   - [x] Preservar schemas carregados ao salvar workflows pelo frontend, mesmo
+     sem uma interface para editá-los.
+   - [ ] Evoluir além do caminho linear somente quando branching, condições ou
+     revisão humana forem suportados ponta a ponta pelo runtime.
 4. **Migrar manutenção sem quebrar consumidores**
    - [ ] Expressar o fluxo atual como uma definição de workflow versionada,
      usando capacidades reutilizáveis e mantendo o contrato P0 de manutenção.
@@ -123,8 +128,9 @@ resultados discriminados para transcrição, OCR e análise visual; e localizaç
 de evidência por timestamp, página, coordenadas normalizadas ou offsets textuais.
 Os modelos validam a estrutura e a consistência desses metadados, não os bytes,
 formatos ou limites de upload, que continuam sob responsabilidade da API e do
-artifact store. A ligação desses contratos aos processadores/runtime será feita
-nas próximas etapas.
+artifact store. A etapa 2 conecta esses contratos aos adapters de processors;
+a etapa 3 os complementa com validação de contratos JSON Schema no runtime de
+workflows.
 
 A etapa 2 usa esses contratos nos adapters em
 `backend/app/processors/`: `artifacts.py` resolve modalidade e constrói a
@@ -134,6 +140,16 @@ multimodal; e `registry.py` registra e executa processors por nome. A seleção
 de modalidade e os prompts de manutenção não fazem parte dos adapters. A
 implementação de um engine OCR dedicado continua em aberto, pois o repositório
 ainda não possui um provider OCR.
+
+A etapa 3 mantém o conjunto de nós do runtime em `agent` e `tool`: tools podem
+declarar schemas JSON de entrada e saída, e nós podem sobrescrever esses
+contratos; nós `agent` podem declarar schema de saída para extração estruturada.
+O workflow também pode declarar schema de entrada. O runtime valida schemas
+antes de executar a etapa correspondente e rejeita referências a nós futuros,
+inexistentes ou duplicados antes da primeira etapa. Referências atualmente são
+IDs inteiros de nós ou `input`, sem seleção de propriedades; `$ref` externo não
+é permitido. O fluxo continua linear. O frontend preserva os schemas ao carregar
+e salvar definições, mas ainda não oferece edição visual desses contratos.
 
 ## Roadmap priorizado
 
