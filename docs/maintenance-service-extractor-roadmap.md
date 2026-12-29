@@ -66,11 +66,11 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
 ### Plano de desacoplamento
 
 1. **Definir contratos de processamento reutilizáveis**
-   - [ ] Definir entradas e saídas tipadas para processadores, incluindo
+   - [x] Definir entradas e saídas tipadas para processadores, incluindo
      `artifact_id` de origem, tipo de conteúdo e metadados relevantes.
-   - [ ] Definir como transcrições, texto OCR e resultados de análise visual
+   - [x] Definir como transcrições, texto OCR e resultados de análise visual
      preservam evidências e proveniência do artifact original.
-   - [ ] Manter os limites de formato, tamanho, privacidade e acesso no artifact
+   - [x] Manter os limites de formato, tamanho, privacidade e acesso no artifact
      store/API, sem duplicar validações de upload em cada workflow.
 2. **Expor processadores como capacidades independentes**
    - [ ] Manter transcrição como capacidade reutilizável e separar OCR/análise
@@ -106,6 +106,15 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
 um segundo domínio conseguir reutilizar os processadores sem depender do
 contrato ou código de manutenção; e os consumidores existentes continuarem
 recebendo o contrato versionado esperado.
+
+Os contratos iniciais estão em `backend/app/models/processing.py`. Eles definem
+referências de artifacts e entradas sem transportar bytes ou caminhos locais;
+resultados discriminados para transcrição, OCR e análise visual; e localizações
+de evidência por timestamp, página, coordenadas normalizadas ou offsets textuais.
+Os modelos validam a estrutura e a consistência desses metadados, não os bytes,
+formatos ou limites de upload, que continuam sob responsabilidade da API e do
+artifact store. A ligação desses contratos aos processadores/runtime será feita
+nas próximas etapas.
 
 ## Roadmap priorizado
 
