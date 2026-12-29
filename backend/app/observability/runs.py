@@ -151,7 +151,13 @@ class RunStore:
                 ),
             )
 
-    def start_workflow(self, workflow: WorkflowDefinition, workflow_run: WorkflowRun, user_id: str) -> None:
+    def start_workflow(
+        self,
+        workflow: WorkflowDefinition,
+        workflow_run: WorkflowRun,
+        user_id: str,
+        persisted_input: dict[str, Any] | None = None,
+    ) -> None:
         if not self._connection:
             return
         with self._connection.cursor() as cursor:
@@ -168,7 +174,7 @@ class RunStore:
                     workflow.version,
                     workflow_run.id,
                     user_id,
-                    Jsonb(workflow_run.input),
+                    Jsonb(persisted_input if persisted_input is not None else workflow_run.input),
                     workflow_run.trace_id,
                 ),
             )

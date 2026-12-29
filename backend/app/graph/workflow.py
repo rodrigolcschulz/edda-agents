@@ -6,7 +6,7 @@ from typing import Any
 from app.artifacts.store import ArtifactStore
 from app.graph.runtime import AgentRuntime
 from app.models.agent import AgentDefinition, RunRequest
-from app.models.json_schema import validate_schema_value
+from app.models.json_schema import ContractValidationError, validate_schema_value
 from app.models.workflow import (
     Artifact,
     NodeRun,
@@ -20,6 +20,10 @@ from app.tools.registry import ToolRegistry
 
 
 AgentResolver = Callable[[str], AgentDefinition]
+
+
+class WorkflowOutputValidationError(ValueError):
+    pass
 
 
 class WorkflowRuntime:
@@ -37,17 +41,33 @@ class WorkflowRuntime:
         self._tools = tools
         self._artifact_store = artifact_store
 
-    def run(self, workflow: WorkflowDefinition, input_data: Mapping[str, Any], user_id: str = "workflow-user") -> WorkflowRunResponse:
-        workflow_run = WorkflowRun(
-            workflow_id=workflow.id,
-            workflow_version=workflow.version,
-            status="running",
-            input=dict(input_data),
-        )
+    def run(
+        self,
+        workflow: WorkflowDefinition,
+        input_data: Mapping[str, Any],
+        user_id: str = "workflow-user",
+        *,
+        workflow_run: WorkflowRun | None = None,
+        persisted_input: dict[str, Any] | None = None,
+    ) -> WorkflowRunResponse:
+        if workflow_run is None:
+            workflow_run = WorkflowRun(
+                workflow_id=workflow.id,
+                workflow_version=workflow.version,
+                status="running",
+                input=dict(input_data),
+            )
+        elif (
+            workflow_run.workflow_id != workflow.id
+            or workflow_run.workflow_version != workflow.version
+            or workflow_run.status != "running"
+            or workflow_run.input != dict(input_data)
+        ):
+            raise ValueError("Provided workflow run does not match the workflow execution.")
         started_at = perf_counter()
-        if self._run_store:
-            self._run_store.start_workflow(workflow, workflow_run, user_id)
         try:
+            if self._run_store:
+                self._run_store.start_workflow(workflow, workflow_run, user_id, persisted_input)
             ordered_nodes = self._linear_order(workflow)
             if workflow.input_schema is not None:
                 validate_schema_value(workflow.input_schema, workflow_run.input, "Workflow input")
@@ -57,6 +77,8 @@ class WorkflowRuntime:
                     self._artifact_store.link_to_run(workflow_run.id, artifact_id, "input")
             artifacts: dict[str, Artifact] = {}
             for node in ordered_nodes:
+                if workflow_run.status != "running":
+                    raise RuntimeError("Workflow run was marked failed before completion.")
                 workflow_run.current_node = node.id
                 node_started_at = perf_counter()
                 tool_descriptor = None
@@ -68,6 +90,11 @@ class WorkflowRuntime:
                     tool_descriptor = self._tools.get_descriptor(node.tool_name)
 
                 node_input = self._build_node_context(node, workflow_run.input, artifacts)
+                if node.kind == "tool" and node.config.get("include_run_context"):
+                    node_input["_workflow_context"] = {
+                        "run_id": workflow_run.id,
+                        "trace_id": workflow_run.trace_id,
+                    }
                 input_schema = node.input_schema
                 if input_schema is None and tool_descriptor is not None:
                     input_schema = tool_descriptor.input_schema
@@ -106,11 +133,25 @@ class WorkflowRuntime:
                 if output_schema is None and tool_descriptor is not None:
                     output_schema = tool_descriptor.output_schema
                 if output_schema is not None:
-                    validate_schema_value(
-                        output_schema,
-                        self._structured_value(content),
-                        f"Output from workflow node '{node.id}'",
-                    )
+                    try:
+                        validate_schema_value(
+                            output_schema,
+                            self._structured_value(content),
+                            f"Output from workflow node '{node.id}'",
+                        )
+                    except ContractValidationError as error:
+                        raise WorkflowOutputValidationError(str(error)) from error
+                if node.config.get("structured_output"):
+                    if not isinstance(content, str):
+                        raise WorkflowOutputValidationError(
+                            f"Workflow node '{node.id}' expected a JSON-encoded object output."
+                        )
+                    try:
+                        content = json.loads(content)
+                    except json.JSONDecodeError as error:
+                        raise WorkflowOutputValidationError(
+                            f"Workflow node '{node.id}' did not return valid JSON."
+                        ) from error
 
                 input_artifact_ids = [artifact.id for artifact in artifacts.values()]
                 artifact = Artifact(
@@ -152,6 +193,8 @@ class WorkflowRuntime:
                 if response:
                     self._accumulate_usage(workflow_run, response)
 
+            if workflow_run.status != "running":
+                raise RuntimeError("Workflow run was marked failed before completion.")
             output = artifacts[workflow.output_node]
             workflow_run.output_artifact_id = output.id
             workflow_run.current_node = None
@@ -161,8 +204,11 @@ class WorkflowRuntime:
                 self._run_store.finish_workflow(workflow_run, output.content)
             return WorkflowRunResponse(run=workflow_run, output=output)
         except Exception as error:
-            workflow_run.status = "failed"
-            workflow_run.error = str(error)
+            if workflow_run.status != "failed":
+                workflow_run.status = "failed"
+                workflow_run.error = str(error)
+            elif workflow_run.error is None:
+                workflow_run.error = str(error)
             workflow_run.duration_ms = (perf_counter() - started_at) * 1000
             if self._run_store:
                 self._run_store.fail_workflow(workflow_run)

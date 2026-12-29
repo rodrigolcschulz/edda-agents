@@ -14,7 +14,13 @@ from pydantic import ValidationError
 from app import main
 from app.graph.hello import ModelResponse
 from app.models.maintenance import MaintenanceExtractionRequest
-from app.models.workflow import Artifact
+from app.models.workflow import Artifact, WorkflowDefinition, WorkflowRun
+from app.workflows.maintenance import (
+    MAINTENANCE_WORKFLOW_ID,
+    build_maintenance_workflow,
+    ensure_maintenance_workflow,
+)
+from app.workflows.store import WorkflowDefinitionStore
 
 
 _SOURCE = "Trocar o filtro."
@@ -40,29 +46,44 @@ class FakeModel:
 
 class FakeRunStore:
     def __init__(self) -> None:
-        self.started: list[tuple[str, str, dict[str, Any]]] = []
-        self.finished: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-        self.failed: list[tuple[str, Exception]] = []
+        self.started: list[tuple[WorkflowDefinition, WorkflowRun, str, dict[str, Any] | None]] = []
+        self.finished: list[tuple[WorkflowRun, Any]] = []
+        self.failed: list[WorkflowRun] = []
+        self.agent_runs: list[str] = []
 
-    def start_maintenance_extraction(self, run_id: str, trace_id: str, metadata: dict[str, Any]) -> None:
-        self.started.append((run_id, trace_id, metadata))
-
-    def finish_maintenance_extraction(
+    def start_workflow(
         self,
-        run_id: str,
-        response: dict[str, Any],
-        _duration_ms: float,
-        metadata: dict[str, Any],
+        workflow: WorkflowDefinition,
+        workflow_run: WorkflowRun,
+        user_id: str,
+        persisted_input: dict[str, Any] | None = None,
     ) -> None:
-        self.finished.append((run_id, response, metadata))
+        self.started.append((workflow, workflow_run, user_id, persisted_input))
 
-    def fail_maintenance_extraction(self, run_id: str, error: Exception, _duration_ms: float) -> None:
-        self.failed.append((run_id, error))
+    def finish_workflow(
+        self,
+        workflow_run: WorkflowRun,
+        output: Any,
+    ) -> None:
+        self.finished.append((workflow_run, output))
+
+    def fail_workflow(self, workflow_run: WorkflowRun) -> None:
+        self.failed.append(workflow_run)
+
+    def start(self, _agent: Any, _request: Any, run_id: str, _trace_id: str) -> None:
+        self.agent_runs.append(run_id)
+
+    def finish(self, *_args: Any) -> None:
+        return
+
+    def fail(self, *_args: Any) -> None:
+        return
 
 
 class FakeArtifactStore:
     def __init__(self) -> None:
         self.links: list[tuple[str, str, str]] = []
+        self.stored: list[Artifact] = []
 
     def get_metadata(self, artifact_id: str) -> dict[str, Any] | None:
         if artifact_id != _ARTIFACT_ID:
@@ -85,6 +106,7 @@ class FakeArtifactStore:
         self.links.append((run_id, artifact_id, role))
 
     def store_content(self, artifact: Artifact, run_id: str) -> Artifact:
+        self.stored.append(artifact)
         output = artifact.model_copy(update={"id": "fd42f0fd-7c44-480e-9af0-969ae57e521b"})
         self.link_to_run(run_id, output.id, "output")
         return output
@@ -92,6 +114,7 @@ class FakeArtifactStore:
 
 def _configure(monkeypatch: pytest.MonkeyPatch, run_store: FakeRunStore) -> None:
     monkeypatch.setattr(main, "run_store", run_store)
+    monkeypatch.setattr(main, "workflow_store", WorkflowDefinitionStore())
     monkeypatch.setattr(main, "_maintenance_model", FakeModel())
     monkeypatch.setattr(main, "_maintenance_vision_model", None)
     monkeypatch.setattr(main._maintenance_tracer, "record_generation", lambda **_kwargs: None)
@@ -123,9 +146,36 @@ def test_extraction_api_returns_versioned_validated_result_and_records_run(
     assert response.input_artifact_id is None
     assert response.output_artifact_id is None
     assert len(runs.started) == 1
-    assert runs.finished[0][0] == str(response.run_id)
+    assert runs.started[0][0].id == "maintenance-service-extractor"
+    assert runs.started[0][0].version == 1
+    assert runs.started[0][3] == {
+        "modality": "text",
+        "text_sha256": sha256(_SOURCE.encode("utf-8")).hexdigest(),
+    }
+    assert "_workflow_context" not in runs.started[0][1].input
+    assert runs.finished[0][0].id == str(response.run_id)
     assert runs.finished[0][1]["result"]["services"][0]["description"] == "Trocar o filtro"
     assert runs.failed == []
+    assert len(runs.agent_runs) == 1
+
+
+def test_builtin_maintenance_workflow_is_not_editable_from_saved_workflows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = FakeRunStore()
+    _configure(monkeypatch, runs)
+    workflow_definitions = WorkflowDefinitionStore()
+    monkeypatch.setattr(main, "workflow_store", workflow_definitions)
+    ensure_maintenance_workflow(workflow_definitions)
+
+    assert all(workflow.id != MAINTENANCE_WORKFLOW_ID for workflow in main.list_workflows())
+    with pytest.raises(HTTPException) as save_error:
+        main.save_workflow(build_maintenance_workflow())
+    with pytest.raises(HTTPException) as delete_error:
+        main.delete_workflow(MAINTENANCE_WORKFLOW_ID)
+
+    assert save_error.value.status_code == 409
+    assert delete_error.value.status_code == 409
 
 
 def test_extraction_api_is_exposed_as_http_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,10 +220,13 @@ def test_extraction_api_links_source_and_result_artifacts(monkeypatch: pytest.Mo
 
     assert response.input_artifact_id == UUID(_ARTIFACT_ID)
     assert response.output_artifact_id == UUID("fd42f0fd-7c44-480e-9af0-969ae57e521b")
-    assert store.links == [
-        (str(response.run_id), _ARTIFACT_ID, "input"),
-        (str(response.run_id), str(response.output_artifact_id), "output"),
-    ]
+    assert store.links[0] == (str(response.run_id), _ARTIFACT_ID, "input")
+    assert store.links[-1] == (
+        str(response.run_id),
+        str(response.output_artifact_id),
+        "output",
+    )
+    assert store.stored[-1].type == "maintenance_extraction"
 
 
 def test_extraction_api_persists_failed_model_output_and_returns_run_ids(
@@ -194,8 +247,8 @@ def test_extraction_api_persists_failed_model_output_and_returns_run_ids(
     assert error.value.status_code == 502
     assert error.value.detail["code"] == "invalid_model_output"
     assert UUID(error.value.detail["run_id"])
-    assert runs.failed[0][0] == error.value.detail["run_id"]
-    assert store.links == [(error.value.detail["run_id"], _ARTIFACT_ID, "input")]
+    assert runs.failed[0].id == error.value.detail["run_id"]
+    assert store.links[0] == (error.value.detail["run_id"], _ARTIFACT_ID, "input")
 
 
 def test_extraction_api_times_out_and_records_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -206,7 +259,7 @@ def test_extraction_api_times_out_and_records_failure(monkeypatch: pytest.Monkey
     def slow_invoke(*_args: Any) -> None:
         time.sleep(0.05)
 
-    monkeypatch.setattr(main, "_invoke_maintenance_graph", slow_invoke)
+    monkeypatch.setattr(main, "_invoke_maintenance_workflow", slow_invoke)
 
     with pytest.raises(HTTPException) as error:
         asyncio.run(main.extract_maintenance(MaintenanceExtractionRequest(text=_SOURCE)))
@@ -214,14 +267,16 @@ def test_extraction_api_times_out_and_records_failure(monkeypatch: pytest.Monkey
 
     assert error.value.status_code == 504
     assert error.value.detail["code"] == "extraction_timeout"
-    assert runs.failed[0][0] == error.value.detail["run_id"]
+    assert runs.failed[0].id == error.value.detail["run_id"]
 
 
 def test_extraction_api_rejects_response_over_configured_byte_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runs = FakeRunStore()
+    store = FakeArtifactStore()
     _configure(monkeypatch, runs)
+    monkeypatch.setattr(main, "artifact_store", store)
     monkeypatch.setattr(main, "_MAX_MAINTENANCE_RESPONSE_BYTES", len(_MODEL_OUTPUT.encode("utf-8")) + 1)
 
     with pytest.raises(HTTPException) as error:
@@ -229,4 +284,5 @@ def test_extraction_api_rejects_response_over_configured_byte_limit(
 
     assert error.value.status_code == 502
     assert "response limit" in error.value.detail["message"]
-    assert runs.failed[0][0] == error.value.detail["run_id"]
+    assert runs.failed[0].id == error.value.detail["run_id"]
+    assert all(artifact.type != "maintenance_extraction" for artifact in store.stored)

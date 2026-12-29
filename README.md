@@ -32,12 +32,12 @@ proveniência das evidências.
 visão já são capacidades separadas; os prompts e o schema de extração continuam
 específicos do workflow de manutenção. O executor geral suporta fluxos lineares
 com nós `agent` e `tool`, valida schemas JSON de entrada/saída e referências a
-etapas anteriores. Processors e transforms determinísticos podem ser expostos
-como tools tipadas, sem criar tipos de nó duplicados; o runtime ainda não
-oferece branching, conditions, revisão humana ou edição visual de schemas. O
+etapas anteriores. A manutenção já é uma definição versionada executada por
+esse runtime, usando `artifacts.to_text`, um agent de domínio e validação P0; a
+API de manutenção continua compatível. O runtime ainda não oferece branching,
+conditions, revisão humana ou edição visual de schemas. O
 [roadmap do workflow de manutenção](docs/maintenance-service-extractor-roadmap.md)
-registra a decisão e os próximos passos, preservando a API específica durante
-a transição.
+registra a migração e os próximos passos.
 
 ---
 
@@ -168,8 +168,8 @@ Todas as tabelas com `tenant_id` + Row Level Security (RLS) no Postgres.
 - [x] Persistência de artefatos e referências aos arquivos de entrada em MinIO/S3, com metadados e vínculos aos runs no Postgres.
 - [x] Normalização de artifacts e adapters registrados para transcrição e invocação de visão, compartilhando transcrição entre API e workflow.
 - [x] Contratos JSON Schema para entrada de workflow e entrada/saída de nós; validação de referências entre nós antes da execução linear.
-- [~] Workflow de referência para extração de manutenção automotiva em texto, áudio e imagem; a execução ainda usa um grafo especializado em vez do executor geral ([roadmap](docs/maintenance-service-extractor-roadmap.md)).
-- [~] Expor processadores e extração estruturada via tools tipadas e nós `agent`; ainda falta configurar a seleção de processors pelo workflow e migrar manutenção para o executor geral.
+- [x] Workflow de manutenção versionado no runtime geral, com etapas `tool` → `agent` → `tool` para texto, áudio e imagem; a fachada HTTP e o contrato `1.0` foram preservados ([roadmap](docs/maintenance-service-extractor-roadmap.md)).
+- [~] Capacidade reutilizável `artifacts.to_text` compartilha transcrição e leitura de texto em imagens; falta demonstrar um segundo domínio e configurar processors diretamente no builder.
 - [ ] Branching, transforms, conditions e approvals no canvas.
 - [ ] Execução assíncrona, retries e retomada por checkpoint.
 

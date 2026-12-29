@@ -60,15 +60,14 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
   implementada por `AudioTranscriptionProcessor`; o mesmo objeto atende
   `POST /v1/tools/transcribe` e o workflow.
 - `VisionModelProcessor` separa a chamada multimodal do workflow. O workflow
-  fornece o prompt de domínio e continua responsável pelo contrato e validação
-  da extração de manutenção.
-- Ainda não há um backend OCR dedicado registrado; ele poderá ser adicionado
-  como outro processor sem mover regras de negócio para o provider.
-- O grafo de manutenção ainda escolhe qual processor chamar e mantém os prompts
-  e validadores de domínio; a seleção direta desses processors pelo runtime
-  geral e a migração do fluxo ficam para as etapas 4 e 5.
-- `POST /v1/maintenance/extractions` é uma API de domínio e pode continuar
-  existindo como fachada compatível para o workflow de manutenção.
+  fornece uma instrução genérica de leitura; prompts, contrato e validação de
+  manutenção permanecem no workflow de domínio. Ainda não há backend OCR
+  dedicado: imagens usam o processor de visão para transcrever texto legível.
+- O workflow versionado de manutenção usa `artifacts.to_text` para normalizar
+  texto, transcrever áudio ou ler texto de imagem, seguido por um agent de
+  extração e um tool de validação de domínio.
+- `POST /v1/maintenance/extractions` continua como fachada compatível para o
+  workflow, mantendo o contrato de resposta `1.0`.
 - `POST /v1/workflows/run` executa apenas um caminho linear com nós `agent` e
   `tool`. Os contratos JSON Schema são validados no input do workflow e dos
   nós, e no output dos nós; referências estáticas a `input` ou a nós anteriores
@@ -102,13 +101,16 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
    - [ ] Evoluir além do caminho linear somente quando branching, condições ou
      revisão humana forem suportados ponta a ponta pelo runtime.
 4. **Migrar manutenção sem quebrar consumidores**
-   - [ ] Expressar o fluxo atual como uma definição de workflow versionada,
-     usando capacidades reutilizáveis e mantendo o contrato P0 de manutenção.
-   - [ ] Preservar `POST /v1/maintenance/extractions` como fachada para essa
-     definição durante a migração; remover ou alterar a API somente com uma
-     mudança explícita de compatibilidade.
-   - [ ] Manter as garantias atuais: evidências, ausência de inferências,
-     erros explícitos, vínculo de artifacts e traces.
+   - [x] Expressar o fluxo como a definição versionada
+     `maintenance-service-extractor`, persistida no `WorkflowDefinitionStore` e
+     executada pelo runtime geral.
+   - [x] Reutilizar `artifacts.to_text` e os adapters registrados para texto,
+     transcrição de áudio e leitura de texto em imagens; manter extração e
+     grounding como etapas do domínio.
+   - [x] Preservar `POST /v1/maintenance/extractions` como fachada compatível,
+     com contrato de resposta `1.0`.
+   - [x] Preservar evidências, ausência de inferências, erros explícitos,
+     vínculo de artifacts, traces, timeout e limite de resposta.
 5. **Verificar reutilização e operação**
    - [ ] Demonstrar um segundo workflow de domínio, ainda que pequeno, usando
      os mesmos processadores e runtime sem importar modelos de manutenção.
@@ -150,6 +152,18 @@ inexistentes ou duplicados antes da primeira etapa. Referências atualmente são
 IDs inteiros de nós ou `input`, sem seleção de propriedades; `$ref` externo não
 é permitido. O fluxo continua linear. O frontend preserva os schemas ao carregar
 e salvar definições, mas ainda não oferece edição visual desses contratos.
+
+A etapa 4 moveu a execução para a definição versionada
+`maintenance-service-extractor`, com nós `tool` → `agent` → `tool`. O tool
+reutilizável `artifacts.to_text` entrega texto direto ou de artifact, usando
+transcrição registrada para áudio e o processor de visão para transcrever texto
+legível em imagens. O agent aplica o schema P0 e o tool final valida o contrato
+e ancora evidências, custos, data e veículo no texto processado. A fachada HTTP
+mantém o formato `1.0`, run ID, trace ID, limites síncronos e códigos de erro;
+internamente, o run passa a ser persistido como workflow com versão e execuções
+por nó. Texto direto continua sendo persistido no input do run somente como
+hash; quando object storage está habilitado, os artifacts intermediários do
+workflow também são persistidos e ligados ao run.
 
 ## Roadmap priorizado
 
@@ -323,9 +337,9 @@ dados revisados e não tratar campos ausentes ou incertos como fatos.
 - `POST /v1/artifacts` recebe áudio (WAV, MP3, OGG, Opus) ou imagem (PNG, JPEG, WebP), com limite de 25 MiB, validação de extensão, MIME type e assinatura do conteúdo; retorna o ID do artifact persistido.
 - `POST /v1/artifacts/text` persiste texto UTF-8 de até 1 MiB e retorna o ID do artifact.
 - `POST /v1/tools/transcribe` mantém a transcrição de áudio e a resposta existente, além de continuar associando o artifact de origem quando o object storage está configurado.
-- `build_maintenance_extraction_graph` em `backend/app/graph/maintenance_extraction.py` normaliza texto ou artifact ID, roteia áudio para transcrição e imagem para um modelo de visão, valida o JSON contra o contrato P0 e mantém o ID do artifact de origem no estado de saída.
-- `OllamaModel.generate_with_image` oferece entrada multimodal local para modelos de visão compatíveis; o workflow recebe os modelos por dependência injetada e não faz chamadas reais durante os testes.
-- Evidências textuais, valores, data e dados do veículo são verificados contra a transcrição/texto. Para imagens, a extração depende da capacidade do modelo de visão e as ambiguidades devem ser sinalizadas para revisão.
-- `ArtifactStore` persiste uploads em object storage e metadados no Postgres, com leitura interna controlada por ID, usada pelo grafo de extração.
+- `maintenance-service-extractor` em `backend/app/workflows/maintenance.py` é a definição versionada executada pelo `WorkflowRuntime`; ela prepara a entrada, extrai com o contrato P0 e valida a saída.
+- `artifacts.to_text` em `backend/app/processors/tools.py` resolve artifacts por ID, chama os adapters registrados de áudio/visão e preserva a referência e o resultado tipado do processor.
+- Evidências textuais, valores, data e dados do veículo são verificados contra o texto direto, a transcrição ou o texto lido da imagem; ambiguidades devem ser sinalizadas para revisão.
+- `ArtifactStore` persiste uploads em object storage e metadados no Postgres; o runtime lê por ID e, quando configurado, persiste e vincula artifacts intermediários e de saída ao run.
 - `POST /v1/workflows/run` executa workflows lineares e recebe input JSON; o app atual oferece upload de áudio, mas não imagem.
-- O executor linear existente e o grafo de extração são responsabilidades distintas: o grafo de domínio pode evoluir sem mover regras de extração para a UI.
+- A API de manutenção continua sendo a fachada de domínio; seu fluxo interno agora é executado pelo runtime geral, sem mover regras de extração para a UI.
