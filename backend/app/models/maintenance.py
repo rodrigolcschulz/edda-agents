@@ -23,6 +23,7 @@ class MaintenanceService(BaseModel):
     parts_or_materials: list[str] = Field(default_factory=list)
     amount: Decimal | None = Field(default=None, ge=0, description="Only set when the source assigns a price to this service.")
     evidence: str = Field(min_length=1, description="Verbatim supporting text from the source.")
+    evidence_page: int | None = Field(default=None, ge=1, description="One-based source PDF page containing the evidence.")
     confidence: float | None = Field(default=None, ge=0, le=1)
 
 

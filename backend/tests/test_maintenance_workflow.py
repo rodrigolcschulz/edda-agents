@@ -24,6 +24,7 @@ from app.workflows.maintenance import (
     ensure_maintenance_workflow,
     maintenance_extraction_agent,
     register_maintenance_validation_tool,
+    validate_maintenance_extraction,
 )
 from app.workflows.store import WorkflowDefinitionStore
 
@@ -65,14 +66,22 @@ class MemoryArtifactStore:
         return artifact
 
 
-def _tools(store: MemoryArtifactStore | None, processors: ProcessorRegistry) -> ToolRegistry:
+def _tools(
+    store: MemoryArtifactStore | None,
+    processors: ProcessorRegistry,
+) -> ToolRegistry:
     registry = ToolRegistry()
     register_artifact_text_tool(registry, lambda: store, processors)
     register_maintenance_validation_tool(registry)
     return registry
 
 
-def _run(workflow_input: dict[str, Any], output: str, store: MemoryArtifactStore | None, processors: ProcessorRegistry):
+def _run(
+    workflow_input: dict[str, Any],
+    output: str,
+    store: MemoryArtifactStore | None,
+    processors: ProcessorRegistry,
+):
     tools = _tools(store, processors)
     model_name = "test-model"
     agent = maintenance_extraction_agent(model_name)
@@ -142,6 +151,7 @@ def test_text_runs_through_the_general_workflow_and_preserves_contract() -> None
                     "parts_or_materials": [],
                     "amount": None,
                     "evidence": "Trocar o filtro.",
+                    "evidence_page": None,
                     "confidence": None,
                 }
             ],
@@ -151,6 +161,23 @@ def test_text_runs_through_the_general_workflow_and_preserves_contract() -> None
             "review_reasons": [],
         },
     }
+
+
+def test_markdown_artifact_runs_as_text_and_keeps_source_artifact() -> None:
+    store = MemoryArtifactStore()
+    store.add("text/markdown", _SOURCE_TEXT.encode("utf-8"), "whatsapp-message.md")
+
+    result = _run(
+        {"artifact_id": _ARTIFACT_ID},
+        _valid_output(),
+        store,
+        ProcessorRegistry(),
+    )
+    prepared = next(item.content for item in result.run.artifacts if item.source_node_id == "prepare-source")
+
+    assert prepared["modality"] == "text"
+    assert prepared["source_text"] == _SOURCE_TEXT
+    assert prepared["source_artifact_id"] == _ARTIFACT_ID
 
 
 def test_audio_artifact_uses_registered_transcription_and_keeps_provenance() -> None:
@@ -246,3 +273,26 @@ def test_maintenance_workflow_rejects_invalid_model_output_and_ungrounded_eviden
 
     with pytest.raises(MaintenanceExtractionOutputError, match="verbatim"):
         _run({"text": _SOURCE_TEXT}, _valid_output("Trocar a correia."), None, ProcessorRegistry())
+
+
+def test_pdf_evidence_is_tied_to_its_source_page() -> None:
+    argument = json.dumps(
+        {
+            "prepared_source": {
+                "source_text": "[Página 1]\nTrocar o filtro.\n\n[Página 2]\nTrocar a correia.",
+                "source_artifact_id": _ARTIFACT_ID,
+                "modality": "pdf",
+                "source_pages": [
+                    {"page_number": 1, "text": "Trocar o filtro.", "extraction_method": "native_text"},
+                    {"page_number": 2, "text": "Trocar a correia.", "extraction_method": "native_text"},
+                ],
+            },
+            "extraction": json.dumps(
+                {"services": [{"description": "Trocar o filtro", "evidence": "Trocar o filtro."}]}
+            ),
+        }
+    )
+
+    result = json.loads(validate_maintenance_extraction(argument))
+
+    assert result["result"]["services"][0]["evidence_page"] == 1

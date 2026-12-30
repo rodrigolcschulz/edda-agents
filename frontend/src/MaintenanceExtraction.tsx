@@ -6,6 +6,7 @@ import {
   Download,
   FileAudio,
   FileImage,
+  FileText,
   LoaderCircle,
   Plus,
   Trash2,
@@ -17,7 +18,7 @@ const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_TEXT_BYTES = 1024 * 1024;
 
-type InputMode = "text" | "audio" | "image";
+type InputMode = "text" | "audio" | "image" | "document";
 type MaintenanceService = {
   description: string;
   action: string | null;
@@ -25,6 +26,7 @@ type MaintenanceService = {
   parts_or_materials: string[];
   amount: string | null;
   evidence: string;
+  evidence_page?: number | null;
   confidence: number | null;
 };
 type MaintenanceResult = {
@@ -47,7 +49,7 @@ type ExtractionResponse = {
 };
 type OriginalInput =
   | { kind: "text"; text: string }
-  | { kind: "audio" | "image"; filename: string; content_type: string; artifact_id: string };
+  | { kind: "audio" | "image" | "document"; filename: string; content_type: string; artifact_id: string };
 
 async function errorMessage(response: Response): Promise<string> {
   const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
@@ -76,6 +78,7 @@ function emptyService(evidence = ""): MaintenanceService {
     parts_or_materials: [],
     amount: null,
     evidence,
+    evidence_page: null,
     confidence: null,
   };
 }
@@ -94,7 +97,7 @@ export default function MaintenanceExtraction() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!sourceFile || mode === "text") {
+    if (!sourceFile || mode === "text" || mode === "document") {
       setPreviewUrl(null);
       return;
     }
@@ -124,13 +127,22 @@ export default function MaintenanceExtraction() {
       setError("Informe o texto que descreve a manutenção.");
       return;
     }
-    if (mode === "audio" || mode === "image") {
+    if (mode !== "text") {
       if (!sourceFile) {
         setError("Selecione um arquivo para continuar.");
         return;
       }
-      if (sourceFile.size > MAX_UPLOAD_BYTES) {
-        setError("O arquivo não pode exceder 25 MiB.");
+      const isMarkdown = mode === "document" && sourceFile.name.toLowerCase().endsWith(".md");
+      if (sourceFile.size > (isMarkdown ? MAX_TEXT_BYTES : MAX_UPLOAD_BYTES)) {
+        setError(isMarkdown ? "O arquivo Markdown não pode exceder 1 MiB." : "O arquivo não pode exceder 25 MiB.");
+        return;
+      }
+      if (mode === "document" && !isMarkdown && !sourceFile.name.toLowerCase().endsWith(".pdf")) {
+        setError("Selecione um arquivo Markdown (.md) ou PDF.");
+        return;
+      }
+      if (sourceFile.size === 0) {
+        setError("O arquivo não pode estar vazio.");
         return;
       }
     }
@@ -161,7 +173,7 @@ export default function MaintenanceExtraction() {
         const artifact = await upload.json() as { id: string };
         requestBody = {
           artifact_id: artifact.id,
-          ...(language.trim() ? { language: language.trim() } : {}),
+          ...(mode === "audio" && language.trim() ? { language: language.trim() } : {}),
         };
         submittedInput = {
           kind: mode,
@@ -199,7 +211,9 @@ export default function MaintenanceExtraction() {
     setResult((current) => current && ({
       ...current,
       services: current.services.map((service, serviceIndex) =>
-        serviceIndex === index ? { ...service, [key]: value } : service,
+        serviceIndex === index
+          ? { ...service, [key]: value, ...(key === "evidence" ? { evidence_page: null } : {}) }
+          : service,
       ),
     }));
   }
@@ -227,7 +241,9 @@ export default function MaintenanceExtraction() {
 
   const accept = mode === "audio"
     ? "audio/wav,audio/x-wav,audio/mpeg,audio/ogg,audio/opus,.wav,.mp3,.ogg,.opus"
-    : "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp";
+    : mode === "image"
+      ? "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+      : ".md,.pdf,text/markdown,application/pdf";
 
   return (
     <div className="maintenance-page">
@@ -236,7 +252,7 @@ export default function MaintenanceExtraction() {
           <div className="eyebrow">P4 · revisão humana</div>
           <h2>Extrair serviços de manutenção</h2>
         </div>
-        <div className="run-count"><Wrench size={15} /> Texto · áudio · imagem</div>
+        <div className="run-count"><Wrench size={15} /> Texto · áudio · imagem · documentos</div>
       </div>
       <p className="muted maintenance-intro">
         Envie um relato, confira as evidências e corrija os campos antes de exportar o histórico.
@@ -252,6 +268,9 @@ export default function MaintenanceExtraction() {
           </button>
           <button type="button" className={mode === "image" ? "active" : ""} onClick={() => selectMode("image")}>
             <FileImage size={15} /> Imagem
+          </button>
+          <button type="button" className={mode === "document" ? "active" : ""} onClick={() => selectMode("document")}>
+            <FileText size={15} /> Documento
           </button>
         </div>
 
@@ -271,8 +290,14 @@ export default function MaintenanceExtraction() {
         ) : (
           <div className="maintenance-file-area">
             <label className="file-picker maintenance-file-picker">
-              {mode === "audio" ? <FileAudio size={17} /> : <FileImage size={17} />}
-              <span>{sourceFile?.name ?? (mode === "audio" ? "Selecione áudio WAV, MP3, OGG ou Opus" : "Selecione imagem PNG, JPEG ou WebP")}</span>
+              {mode === "audio" ? <FileAudio size={17} /> : mode === "image" ? <FileImage size={17} /> : <FileText size={17} />}
+              <span>{sourceFile?.name ?? (
+                mode === "audio"
+                  ? "Selecione áudio WAV, MP3, OGG ou Opus"
+                  : mode === "image"
+                    ? "Selecione imagem PNG, JPEG ou WebP"
+                    : "Selecione documento Markdown ou PDF"
+              )}</span>
               <input
                 type="file"
                 accept={accept}
@@ -282,13 +307,21 @@ export default function MaintenanceExtraction() {
                 }}
               />
             </label>
-            {sourceFile && <small>{(sourceFile.size / 1024 / 1024).toFixed(2)} MiB · limite 25 MiB</small>}
+            {sourceFile && (
+              <small>
+                {(sourceFile.size / 1024 / 1024).toFixed(2)} MiB · limite {
+                  mode === "document" && sourceFile.name.toLowerCase().endsWith(".md") ? "1 MiB" : "25 MiB"
+                }
+              </small>
+            )}
             {mode === "image" && previewUrl && <img className="maintenance-image-preview" src={previewUrl} alt="Prévia do documento selecionado" />}
             {mode === "audio" && previewUrl && <audio className="maintenance-audio-preview" controls src={previewUrl} />}
-            <div className="maintenance-language field-group">
-              <label htmlFor="maintenance-language">Idioma da transcrição (opcional)</label>
-              <input id="maintenance-language" value={language} onChange={(event) => setLanguage(event.target.value)} maxLength={16} />
-            </div>
+            {mode === "audio" && (
+              <div className="maintenance-language field-group">
+                <label htmlFor="maintenance-language">Idioma da transcrição (opcional)</label>
+                <input id="maintenance-language" value={language} onChange={(event) => setLanguage(event.target.value)} maxLength={16} />
+              </div>
+            )}
           </div>
         )}
 
@@ -408,6 +441,7 @@ export default function MaintenanceExtraction() {
                 <div className="field-group">
                   <label htmlFor={`service-evidence-${index}`}>Evidência do relato</label>
                   <textarea id={`service-evidence-${index}`} rows={2} value={service.evidence} onChange={(event) => updateService(index, "evidence", event.target.value)} />
+                  {typeof service.evidence_page === "number" && <small>Evidência extraída da página {service.evidence_page} do PDF.</small>}
                 </div>
               </div>
             </article>

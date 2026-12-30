@@ -40,6 +40,7 @@ from app.models.processing import ProcessorInput
 from app.observability.langfuse import LangfuseClient
 from app.observability.runs import RunStore
 from app.processors.audio import AudioTranscriptionProcessor
+from app.processors.pdf import PDFTextProcessor, validate_pdf_document
 from app.processors.registry import ProcessorRegistry
 from app.processors.tools import register_artifact_text_tool
 from app.processors.vision import VisionModelProcessor
@@ -225,7 +226,11 @@ _IMAGE_TYPES = {
     ".jpeg": ({"image/jpeg", "image/jpg"}, "image/jpeg"),
     ".webp": ({"image/webp"}, "image/webp"),
 }
-_UPLOAD_TYPES = {**_AUDIO_TYPES, **_IMAGE_TYPES}
+_DOCUMENT_TYPES = {
+    ".md": ({"text/markdown", "text/x-markdown", "text/plain", "application/octet-stream"}, "text/markdown"),
+    ".pdf": ({"application/pdf", "application/octet-stream"}, "application/pdf"),
+}
+_UPLOAD_TYPES = {**_AUDIO_TYPES, **_IMAGE_TYPES, **_DOCUMENT_TYPES}
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 _MAX_TEXT_BYTES = 1024 * 1024
 
@@ -245,6 +250,10 @@ def _valid_upload_signature(suffix: str, header: bytes) -> bool:
         return header.startswith(b"\xff\xd8\xff")
     if suffix == ".webp":
         return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+    if suffix == ".pdf":
+        return header.startswith(b"%PDF-")
+    if suffix == ".md":
+        return True
     return False
 
 
@@ -264,7 +273,7 @@ async def _temporary_upload(
         content_type = upload.content_type.split(";", 1)[0].strip().lower() if upload.content_type else None
         if supported is None or (content_type and content_type not in supported[0]):
             raise HTTPException(status_code=415, detail="Unsupported upload type or file extension.")
-        resolved_content_type = content_type or supported[1]
+        resolved_content_type = supported[1] if suffix in _DOCUMENT_TYPES else content_type or supported[1]
 
         total_bytes = 0
         header = bytearray()
@@ -280,6 +289,21 @@ async def _temporary_upload(
 
         if total_bytes == 0 or not _valid_upload_signature(suffix, bytes(header)):
             raise HTTPException(status_code=415, detail="Uploaded file content does not match its declared type.")
+        if suffix == ".md":
+            if total_bytes > _MAX_TEXT_BYTES:
+                raise HTTPException(status_code=413, detail="Markdown input must not exceed 1 MiB.")
+            try:
+                markdown_text = Path(temporary_path).read_text(encoding="utf-8")
+            except UnicodeDecodeError as error:
+                raise HTTPException(status_code=415, detail="Markdown files must contain valid UTF-8 text.") from error
+            if not markdown_text.strip():
+                raise HTTPException(status_code=415, detail="Markdown files must not be empty.")
+        if suffix == ".pdf":
+            try:
+                pdf_content = await asyncio.to_thread(Path(temporary_path).read_bytes)
+                await asyncio.to_thread(validate_pdf_document, pdf_content)
+            except ValueError as error:
+                raise HTTPException(status_code=415, detail=str(error)) from error
         if require_storage and artifact_store is None:
             raise HTTPException(status_code=503, detail="Artifact object storage is not configured.")
 
@@ -427,16 +451,17 @@ def _generate_vision_output(
 
 
 if _maintenance_vision_model is not None:
-    processor_registry.register(
-        "image.vision",
-        VisionModelProcessor(
-            _generate_vision_output,
-            provider="ollama",
-            model=_maintenance_vision_model.model,
-        ),
+    vision_processor = VisionModelProcessor(
+        _generate_vision_output,
+        provider="ollama",
+        model=_maintenance_vision_model.model,
     )
+    processor_registry.register("image.vision", vision_processor)
+else:
+    vision_processor = None
 
 
+processor_registry.register("pdf.extract_text", PDFTextProcessor(vision_processor))
 register_artifact_text_tool(tools, lambda: artifact_store, processor_registry)
 register_maintenance_validation_tool(tools)
 

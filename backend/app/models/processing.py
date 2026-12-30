@@ -134,8 +134,24 @@ class GeneratedTextOutput(BaseModel):
     text: str
 
 
+class PDFPageText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page_number: int = Field(ge=1)
+    extraction_method: Literal["native_text", "vision_ocr"]
+    text: str = Field(min_length=1)
+
+
+class PDFTextOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["pdf_text"] = "pdf_text"
+    text: str = Field(min_length=1)
+    pages: list[PDFPageText] = Field(min_length=1)
+
+
 ProcessorOutput = Annotated[
-    TranscriptOutput | OCRTextOutput | VisualAnalysisOutput | GeneratedTextOutput,
+    TranscriptOutput | OCRTextOutput | VisualAnalysisOutput | GeneratedTextOutput | PDFTextOutput,
     Field(discriminator="kind"),
 ]
 

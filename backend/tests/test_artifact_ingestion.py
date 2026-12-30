@@ -73,6 +73,41 @@ def test_upload_artifact_stores_image_and_cleans_temporary_file(monkeypatch: pyt
     assert not paths[0].exists()
 
 
+def test_upload_artifact_stores_markdown_as_utf8_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = ArtifactStore(bucket="test-artifacts", s3_client=FakeS3Client())
+    monkeypatch.setattr(main, "artifact_store", store)
+    content = "Orçamento do Hyundai HB20.".encode("utf-8")
+
+    response = asyncio.run(main.upload_artifact(_upload("orcamento.md", "text/markdown", content)))
+
+    assert response.kind == "input_file"
+    assert response.content_type == "text/markdown"
+    assert store.read_content(response.id) == content
+
+
+def test_upload_artifact_stores_validated_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = ArtifactStore(bucket="test-artifacts", s3_client=FakeS3Client())
+    monkeypatch.setattr(main, "artifact_store", store)
+    validated: list[bytes] = []
+    monkeypatch.setattr(main, "validate_pdf_document", validated.append)
+    content = b"%PDF-1.7\nvalid-pdf-content"
+
+    response = asyncio.run(main.upload_artifact(_upload("orcamento.pdf", "application/pdf", content)))
+
+    assert response.content_type == "application/pdf"
+    assert store.read_content(response.id) == content
+    assert validated == [content]
+
+
+def test_upload_artifact_rejects_non_utf8_markdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main, "artifact_store", ArtifactStore(s3_client=FakeS3Client()))
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.upload_artifact(_upload("message.md", "text/markdown", b"\xff")))
+
+    assert error.value.status_code == 415
+
+
 def test_upload_artifact_rejects_mismatched_content_and_cleans_temporary_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

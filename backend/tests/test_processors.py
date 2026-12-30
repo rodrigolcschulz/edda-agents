@@ -5,6 +5,8 @@ from uuid import uuid4
 from app.models.processing import ProcessorInput
 from app.processors.artifacts import normalize_artifact
 from app.processors.audio import AudioTranscriptionProcessor
+from app.processors import pdf as pdf_module
+from app.processors.pdf import PDFTextProcessor
 from app.processors.registry import ProcessorRegistry
 from app.processors.vision import VisionModelProcessor
 
@@ -45,6 +47,122 @@ def test_normalization_routes_image_and_keeps_original_provenance() -> None:
     assert normalized.request.source_artifact.content_type == "application/octet-stream"
     assert normalized.request.options["content_type"] == "image/png"
     assert normalized.request.source_artifact.metadata == {"purpose": "test"}
+
+
+def test_normalization_routes_pdf_artifacts() -> None:
+    store = MemoryArtifactStore(
+        content_type="application/pdf",
+        filename="quote.pdf",
+        content=b"%PDF-1.7",
+    )
+
+    normalized = normalize_artifact(store, store.artifact_id)
+
+    assert normalized.modality == "pdf"
+    assert normalized.content_type == "application/pdf"
+    assert normalized.suffix == ".pdf"
+    assert str(normalized.request.source_artifact.artifact_id) == store.artifact_id
+
+
+def test_pdf_processor_extracts_native_text_and_page_number(monkeypatch) -> None:
+    class TextPage:
+        def get_text_range(self) -> str:
+            return "Trocar o filtro. R$ 120,00"
+
+        def get_text_bounded(self) -> str:
+            return self.get_text_range()
+
+        def close(self) -> None:
+            pass
+
+    class Page:
+        def get_textpage(self) -> TextPage:
+            return TextPage()
+
+    class Document:
+        def __len__(self) -> int:
+            return 1
+
+        def __getitem__(self, _index: int) -> Page:
+            return Page()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(pdf_module.pdfium, "PdfDocument", lambda _content: Document())
+    store = MemoryArtifactStore(
+        content_type="application/pdf",
+        filename="quote.pdf",
+        content=b"%PDF-1.7",
+    )
+    normalized = normalize_artifact(store, store.artifact_id)
+
+    result = PDFTextProcessor(None).process(normalized.request, store.content)
+
+    assert result.output.kind == "pdf_text"
+    assert result.output.pages[0].page_number == 1
+    assert result.output.pages[0].extraction_method == "native_text"
+    assert "Trocar o filtro." in result.output.text
+
+
+def test_pdf_processor_uses_vision_for_pages_without_text(monkeypatch) -> None:
+    from PIL import Image
+
+    class TextPage:
+        def get_text_range(self) -> str:
+            return ""
+
+        def get_text_bounded(self) -> str:
+            return self.get_text_range()
+
+        def close(self) -> None:
+            pass
+
+    class Bitmap:
+        def to_pil(self):
+            return Image.new("RGB", (4, 4))
+
+    class Page:
+        def get_textpage(self) -> TextPage:
+            return TextPage()
+
+        def get_size(self) -> tuple[float, float]:
+            return (72, 72)
+
+        def render(self, *, scale: float) -> Bitmap:
+            assert scale == 1.5
+            return Bitmap()
+
+    class Document:
+        def __len__(self) -> int:
+            return 1
+
+        def __getitem__(self, _index: int) -> Page:
+            return Page()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(pdf_module.pdfium, "PdfDocument", lambda _content: Document())
+    store = MemoryArtifactStore(
+        content_type="application/pdf",
+        filename="scanned.pdf",
+        content=b"%PDF-1.7",
+    )
+    normalized = normalize_artifact(store, store.artifact_id)
+    received: list[tuple[str, str, str]] = []
+
+    def recognize(_request, prompt: str, image: bytes, content_type: str) -> str:
+        received.append((prompt, content_type, image[:8].hex()))
+        return "Trocar o filtro."
+
+    vision = VisionModelProcessor(recognize, provider="test", model="vision-test")
+    result = PDFTextProcessor(vision).process(normalized.request, store.content)
+
+    assert result.output.pages[0].page_number == 1
+    assert result.output.pages[0].extraction_method == "vision_ocr"
+    assert result.output.pages[0].text == "Trocar o filtro."
+    assert received[0][1:] == ("image/png", "89504e470d0a1a0a")
 
 
 def test_registered_transcription_adapter_returns_typed_source_linked_result() -> None:

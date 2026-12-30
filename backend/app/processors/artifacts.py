@@ -41,7 +41,7 @@ _IMAGE_SUFFIXES = {
 @dataclass(frozen=True)
 class NormalizedArtifact:
     request: ProcessorInput
-    modality: Literal["text", "audio", "image"]
+    modality: Literal["text", "audio", "image", "pdf"]
     content_type: str
     content: str | bytes
     suffix: str | None = None
@@ -84,6 +84,11 @@ def normalize_artifact(artifact_store: ArtifactReader, artifact_id: str) -> Norm
         if not source_text.strip():
             raise ValueError(f"Text artifact '{artifact_id}' is empty.")
         return NormalizedArtifact(request, "text", content_type, source_text)
+
+    if content_type == "application/pdf" or (
+        content_type == "application/octet-stream" and suffix == ".pdf"
+    ):
+        return NormalizedArtifact(request, "pdf", "application/pdf", content, ".pdf")
 
     if content_type in _AUDIO_TYPES or (
         content_type == "application/octet-stream" and suffix in _AUDIO_SUFFIXES

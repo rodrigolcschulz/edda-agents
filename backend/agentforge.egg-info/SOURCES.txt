@@ -15,7 +15,6 @@ backend/app/graph/__init__.py
 backend/app/graph/builder.py
 backend/app/graph/checkpoint.py
 backend/app/graph/hello.py
-backend/app/graph/maintenance_extraction.py
 backend/app/graph/runtime.py
 backend/app/graph/workflow.py
 backend/app/guardrails/__init__.py
@@ -27,6 +26,7 @@ backend/app/memory/store.py
 backend/app/models/__init__.py
 backend/app/models/agent.py
 backend/app/models/artifact.py
+backend/app/models/json_schema.py
 backend/app/models/maintenance.py
 backend/app/models/processing.py
 backend/app/models/workflow.py
@@ -37,12 +37,15 @@ backend/app/observability/runs.py
 backend/app/processors/__init__.py
 backend/app/processors/artifacts.py
 backend/app/processors/audio.py
+backend/app/processors/pdf.py
 backend/app/processors/registry.py
+backend/app/processors/tools.py
 backend/app/processors/vision.py
 backend/app/tools/__init__.py
 backend/app/tools/registry.py
 backend/app/tools/sandbox.py
 backend/app/tools/transcription.py
+backend/app/workflows/maintenance.py
 backend/app/workflows/store.py
 backend/evals/__init__.py
 backend/evals/run.py

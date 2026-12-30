@@ -52,10 +52,23 @@ ARTIFACT_TO_TEXT_OUTPUT_SCHEMA: dict[str, Any] = {
         "source_artifact_id": {
             "anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}],
         },
-        "modality": {"enum": ["text", "audio", "image"]},
+        "modality": {"enum": ["text", "audio", "image", "pdf"]},
+        "source_pages": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "page_number": {"type": "integer", "minimum": 1},
+                    "text": {"type": "string", "minLength": 1},
+                    "extraction_method": {"enum": ["native_text", "vision_ocr"]},
+                },
+                "required": ["page_number", "text", "extraction_method"],
+                "additionalProperties": False,
+            },
+        },
         "processor_result": {"type": ["object", "null"]},
     },
-    "required": ["source_text", "source_artifact_id", "modality", "processor_result"],
+    "required": ["source_text", "source_artifact_id", "modality", "source_pages", "processor_result"],
     "additionalProperties": False,
 }
 
@@ -71,7 +84,7 @@ def register_artifact_text_tool(
         ToolDescriptor(
             name=ARTIFACT_TO_TEXT_TOOL,
             display_name="Convert artifact to text",
-            description="Returns text directly, transcribes audio, or extracts legible text from an image.",
+            description="Returns text directly, transcribes audio, or extracts text from images and PDFs.",
             source="native",
             input_schema=_ARTIFACT_TO_TEXT_INPUT_SCHEMA,
             output_type="normalized-text",
@@ -121,6 +134,21 @@ def create_artifact_text_handler(
         if not isinstance(normalized.content, bytes):
             raise RuntimeError("Normalized binary artifact content is missing.")
         processor_context = _workflow_context(tool_input.get("_workflow_context"))
+        if normalized.modality == "pdf":
+            if not processors.has("pdf.extract_text"):
+                raise RuntimeError("PDF processing is not configured.")
+            pdf_request = normalized.request.model_copy(update={"options": processor_context})
+            result = processors.execute("pdf.extract_text", pdf_request, normalized.content)
+            if result.output.kind != "pdf_text":
+                raise RuntimeError("PDF extraction returned an unexpected output type.")
+            source_pages = [page.model_dump(mode="json") for page in result.output.pages]
+            return _result_json(
+                result.output.text,
+                artifact_id,
+                "pdf",
+                result,
+                source_pages,
+            )
         if normalized.modality == "audio":
             options = {"language": language, **processor_context}
             request = normalized.request.model_copy(update={"options": options})
@@ -169,12 +197,14 @@ def _result_json(
     source_artifact_id: str | None,
     modality: str,
     processor_result: ProcessorResult | None,
+    source_pages: list[dict[str, Any]] | None = None,
 ) -> str:
     return json.dumps(
         {
             "source_text": source_text,
             "source_artifact_id": source_artifact_id,
             "modality": modality,
+            "source_pages": source_pages or [],
             "processor_result": processor_result.model_dump(mode="json") if processor_result else None,
         },
         ensure_ascii=False,
