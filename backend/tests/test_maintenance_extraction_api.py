@@ -43,7 +43,10 @@ _ARTIFACT_ID = "7e5f88c1-3a4d-4479-a809-82f5ca3f07f1"
 def test_maintenance_default_uses_openai_but_ollama_override_is_supported() -> None:
     assert DEFAULT_MAINTENANCE_MODEL == "gpt-6-luna"
     assert isinstance(main._create_maintenance_model(DEFAULT_MAINTENANCE_MODEL), main.OpenAIModel)
+    assert isinstance(main._create_maintenance_model("gpt-5.4-mini"), main.OpenAIModel)
     assert isinstance(main._create_maintenance_model("qwen3:8b"), main.OllamaModel)
+    assert isinstance(main.runtime._models["gpt-5.4-mini"], main.OpenAIModel)
+    assert isinstance(main.runtime._models["gpt-6-luna"], main.OpenAIModel)
 
 
 class FakeModel:

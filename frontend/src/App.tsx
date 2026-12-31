@@ -852,6 +852,8 @@ export default function App() {
                   <option value="qwen3:14b">qwen3:14b</option>
                   <option value="local-deterministic">local-deterministic</option>
                   <option value="gpt-4o-mini">gpt-4o-mini</option>
+                  <option value="gpt-5.4-mini">gpt-5.4-mini</option>
+                  <option value="gpt-6-luna">gpt-6-luna</option>
                 </select>
               </div>
             </div>

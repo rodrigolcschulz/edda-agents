@@ -202,16 +202,20 @@ tools.register(
 audio_transcription_processor = AudioTranscriptionProcessor(lambda argument: tools.execute("transcribe", argument))
 processor_registry = ProcessorRegistry()
 processor_registry.register("audio.transcribe", audio_transcription_processor)
+_agent_models = {
+    "local-deterministic": deterministic_model,
+    "qwen3:14b": OllamaModel("qwen3:14b"),
+    "gpt-4o-mini": OpenAIModel("gpt-4o-mini"),
+    "gpt-5.4-mini": OpenAIModel("gpt-5.4-mini"),
+    "gpt-6-luna": OpenAIModel("gpt-6-luna"),
+}
+_agent_models[_maintenance_model.model] = _maintenance_model
+
 runtime = AgentRuntime(
     tools=tools,
     memory=InMemoryStore(),
     model=OllamaModel(),
-    models={
-        "local-deterministic": deterministic_model,
-        "qwen3:14b": OllamaModel("qwen3:14b"),
-        "gpt-4o-mini": OpenAIModel("gpt-4o-mini"),
-        _maintenance_model.model: _maintenance_model,
-    },
+    models=_agent_models,
     tracer=_maintenance_tracer,
 )
 

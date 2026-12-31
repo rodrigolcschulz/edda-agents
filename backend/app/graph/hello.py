@@ -97,7 +97,10 @@ class OpenAIModel:
 
     def generate(self, message: str) -> ModelResponse:
         if not self.api_key:
-            raise RuntimeError("OPENAI_API_KEY is not configured.")
+            raise RuntimeError(
+                f"OPENAI_API_KEY is not configured for model '{self.model}'. "
+                "Set OPENAI_API_KEY or OPEN_AI_API_KEY in the backend environment."
+            )
 
         payload = json.dumps(
             {
