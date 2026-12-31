@@ -79,6 +79,13 @@ class DraftSummary(BaseModel):
     version: int
 
 
+class AgentCatalogSummary(BaseModel):
+    id: str
+    name: str
+    version: int | None = None
+    managed: bool = False
+
+
 class RunRequest(BaseModel):
     thread_id: str
     user_id: str

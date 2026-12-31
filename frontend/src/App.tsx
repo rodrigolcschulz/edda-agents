@@ -122,7 +122,7 @@ type BuilderNode = {
 };
 
 type WorkspaceSection = "builder" | "workflow" | "definition" | "memory" | "trace" | "agents";
-type AgentSummary = { id: string; name: string; version: number };
+type AgentSummary = { id: string; name: string; version?: number; managed?: boolean };
 type WorkflowDraftNode = {
   id: string;
   kind?: "agent" | "tool";
@@ -213,11 +213,12 @@ export default function App() {
   );
 
   useEffect(() => {
-    fetch(`${API_URL}/v1/agents/drafts`)
+    fetch(`${API_URL}/v1/agents/catalog`)
       .then((result) => result.ok ? result.json() as Promise<AgentSummary[]> : [])
       .then((savedAgents) => {
         setAgents(savedAgents);
-        const firstAgent = savedAgents.find((agent) => agent.id === defaultAgent.id) ?? savedAgents[0];
+        const firstAgent = savedAgents.find((agent) => !agent.managed && agent.id === defaultAgent.id)
+          ?? savedAgents.find((agent) => !agent.managed);
         if (firstAgent) loadAgent(firstAgent.id);
       })
       .catch(() => undefined);
@@ -238,6 +239,7 @@ export default function App() {
   }, []);
 
   async function loadAgent(agentId: string) {
+    if (agents.find((agent) => agent.id === agentId)?.managed) return;
     const result = await fetch(`${API_URL}/v1/agents/drafts/${agentId}`);
     if (!result.ok) return;
     const draft = await result.json() as DraftResponse;
@@ -254,6 +256,7 @@ export default function App() {
   }
 
   async function deleteAgent(agent: AgentSummary) {
+    if (agent.managed) return;
     if (!window.confirm(`Apagar o agente "${agent.name}"? Essa ação remove o draft ${agent.id}.`)) return;
     try {
       const result = await fetch(`${API_URL}/v1/agents/drafts/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
@@ -346,7 +349,7 @@ export default function App() {
   }
 
   function addWorkflowNode() {
-    const firstAgent = agents[0];
+    const firstAgent = agents.find((agent) => !agent.managed) ?? agents[0];
     if (!firstAgent) return;
     setWorkflowNodes((current) => [...current, { id: `node-${Date.now()}`, agent_id: firstAgent.id }]);
   }
@@ -614,8 +617,8 @@ export default function App() {
 
           <nav className="nav-list" aria-label="Agent sections">
             <button className={`nav-item ${activeSection === "agents" ? "active" : ""}`} onClick={() => setActiveSection("agents")}><Bot size={16} /> Agents</button>
-            <button className={`nav-item ${activeSection === "workflow" ? "active" : ""}`} onClick={() => setActiveSection("workflow")}><Workflow size={16} /> Workflows</button>
             <button className={`nav-item ${activeSection === "builder" ? "active" : ""}`} onClick={() => setActiveSection("builder")}><Activity size={16} /> Builder canvas</button>
+            <button className={`nav-item ${activeSection === "workflow" ? "active" : ""}`} onClick={() => setActiveSection("workflow")}><Workflow size={16} /> Workflows</button>
             <button className={`nav-item ${activeSection === "definition" ? "active" : ""}`} onClick={() => setActiveSection("definition")}><Layers3 size={16} /> Definition</button>
             <button className={`nav-item ${activeSection === "memory" ? "active" : ""}`} onClick={() => setActiveSection("memory")}><Database size={16} /> Memory</button>
             <button className={`nav-item ${activeSection === "trace" ? "active" : ""}`} onClick={() => setActiveSection("trace")}><GitBranch size={16} /> Trace</button>
@@ -967,7 +970,7 @@ export default function App() {
               </div>
               <div className="agent-list agent-list--main">
                 <div className="agent-list-heading">
-                  <div className="eyebrow">Saved agents</div>
+                  <div className="eyebrow">Available agents</div>
                   <button type="button" className="agent-list-add" onClick={createAgent} title="Create agent">
                     <Plus size={14} />
                     <span>New agent</span>
@@ -975,15 +978,17 @@ export default function App() {
                 </div>
                 {agents.length ? agents.map((agent) => (
                   <div className={`agent-list-item ${selectedAgentId === agent.id ? "active" : ""}`} key={agent.id}>
-                    <button type="button" className="agent-list-select" onClick={() => loadAgent(agent.id)}>
+                    <button type="button" className="agent-list-select" onClick={() => loadAgent(agent.id)} disabled={agent.managed}>
                       <span>{agent.name}</span>
-                      <small>v{agent.version} · {agent.id}</small>
+                      <small>{agent.managed ? `Managed · workflow · ${agent.id}` : `v${agent.version} · ${agent.id}`}</small>
                     </button>
-                    <button type="button" className="agent-list-delete" onClick={() => deleteAgent(agent)} title={`Delete ${agent.name}`} aria-label={`Delete ${agent.name}`}>
-                      <Trash2 size={15} />
-                    </button>
+                    {!agent.managed && (
+                      <button type="button" className="agent-list-delete" onClick={() => deleteAgent(agent)} title={`Delete ${agent.name}`} aria-label={`Delete ${agent.name}`}>
+                        <Trash2 size={15} />
+                      </button>
+                    )}
                   </div>
-                )) : <p className="agent-list-empty">No saved agents yet.</p>}
+                )) : <p className="agent-list-empty">No agents available yet.</p>}
               </div>
             </div>
           )}

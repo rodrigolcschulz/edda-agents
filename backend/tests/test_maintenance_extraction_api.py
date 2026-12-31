@@ -12,7 +12,9 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app import main
+from app.agents.store import AgentDraftStore
 from app.graph.hello import ModelResponse
+from app.models.agent import AgentDefinition
 from app.models.maintenance import MaintenanceExtractionRequest
 from app.models.workflow import Artifact, WorkflowDefinition, WorkflowRun
 from app.workflows.maintenance import (
@@ -174,6 +176,40 @@ def test_builtin_maintenance_workflow_is_listed_but_platform_managed(
         main.save_workflow(build_maintenance_workflow())
     with pytest.raises(HTTPException) as delete_error:
         main.delete_workflow(MAINTENANCE_WORKFLOW_ID)
+
+    assert save_error.value.status_code == 409
+    assert delete_error.value.status_code == 409
+
+
+def test_builtin_maintenance_agent_is_in_catalog_and_platform_managed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drafts = AgentDraftStore()
+    drafts.save(AgentDefinition(id="saved-agent", name="Saved agent", system_prompt="Help."))
+    monkeypatch.setattr(main, "draft_store", drafts)
+    monkeypatch.setattr(main, "_maintenance_model", FakeModel())
+
+    response = TestClient(main.app).get("/v1/agents/catalog")
+    assert response.status_code == 200
+    catalog = response.json()
+
+    assert catalog == [
+        {"id": "saved-agent", "name": "Saved agent", "version": 1, "managed": False},
+        {
+            "id": "maintenance-extractor-v1",
+            "name": "Maintenance service extractor",
+            "version": None,
+            "managed": True,
+        },
+    ]
+    with pytest.raises(HTTPException) as save_error:
+        main.save_draft(AgentDefinition(
+            id="maintenance-extractor-v1",
+            name="Override",
+            system_prompt="Override.",
+        ))
+    with pytest.raises(HTTPException) as delete_error:
+        main.delete_draft("maintenance-extractor-v1")
 
     assert save_error.value.status_code == 409
     assert delete_error.value.status_code == 409

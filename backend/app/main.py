@@ -21,7 +21,15 @@ from app.graph.runtime import AgentRuntime
 from app.graph.workflow import WorkflowOutputValidationError, WorkflowRuntime
 from app.memory.store import InMemoryStore
 from app.models.artifact import ArtifactUploadResponse, TextArtifactRequest
-from app.models.agent import AgentDefinition, DraftResponse, DraftSummary, RunRequest, RunResponse, ToolDescriptor
+from app.models.agent import (
+    AgentCatalogSummary,
+    AgentDefinition,
+    DraftResponse,
+    DraftSummary,
+    RunRequest,
+    RunResponse,
+    ToolDescriptor,
+)
 from app.models.maintenance import (
     MaintenanceExtraction,
     MaintenanceExtractionError,
@@ -847,6 +855,8 @@ app.delete("/v1/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT
 def save_draft(agent: AgentDefinition) -> DraftResponse:
     if draft_store is None:
         raise RuntimeError("Draft store is not initialized.")
+    if agent.id == MAINTENANCE_AGENT_ID:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Built-in agents are platform-managed.")
     return DraftResponse(agent=agent, version=draft_store.save(agent))
 
 
@@ -860,6 +870,28 @@ def list_drafts() -> list[DraftSummary]:
 
 
 app.get("/v1/agents/drafts", response_model=list[DraftSummary])(list_drafts)
+
+
+def list_agent_catalog() -> list[AgentCatalogSummary]:
+    if draft_store is None:
+        raise RuntimeError("Draft store is not initialized.")
+    catalog = [
+        AgentCatalogSummary(id=agent_id, name=name, version=version)
+        for agent_id, name, version in draft_store.list()
+        if agent_id != MAINTENANCE_AGENT_ID
+    ]
+    managed_agent = maintenance_extraction_agent(_maintenance_model.model)
+    catalog.append(
+        AgentCatalogSummary(
+            id=managed_agent.id,
+            name=managed_agent.name,
+            managed=True,
+        )
+    )
+    return catalog
+
+
+app.get("/v1/agents/catalog", response_model=list[AgentCatalogSummary])(list_agent_catalog)
 
 
 def get_draft(agent_id: str) -> DraftResponse:
@@ -880,9 +912,9 @@ app.get("/v1/agents/drafts/{agent_id}", response_model=DraftResponse)(get_draft)
 def delete_draft(agent_id: str) -> Response:
     if draft_store is None:
         raise RuntimeError("Draft store is not initialized.")
+    if agent_id == MAINTENANCE_AGENT_ID:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Built-in agents are platform-managed.")
     if not draft_store.delete(agent_id):
-        from fastapi import HTTPException
-
         raise HTTPException(status_code=404, detail="Agent draft not found.")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
