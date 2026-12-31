@@ -23,13 +23,11 @@ import {
   FileAudio,
   Trash2,
   Upload,
-  CarFront,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import brandLogo from "../assets/Gemini_Generated_Image_gcutwjgcutwjgcut.jpg";
 import agentIcon from "../assets/Gemini_Generated_Image_3tesah3tesah3tes.jpg";
-import MaintenanceExtraction from "./MaintenanceExtraction";
 
 type RunStep = { name: string; detail: string };
 type RunResponse = {
@@ -46,7 +44,7 @@ type RunResponse = {
   steps: RunStep[];
   memories_used: string[];
 };
-type WorkflowArtifact = { id: string; type: string; content: string; source_node_id: string | null };
+type WorkflowArtifact = { id: string; type: string; content: unknown; source_node_id: string | null };
 type WorkflowNodeRun = {
   node_id: string;
   kind: "agent" | "tool";
@@ -124,7 +122,7 @@ type BuilderNode = {
   enabled: boolean;
 };
 
-type WorkspaceSection = "builder" | "workflow" | "maintenance" | "definition" | "memory" | "trace" | "agents";
+type WorkspaceSection = "builder" | "workflow" | "definition" | "memory" | "trace" | "agents";
 type AgentSummary = { id: string; name: string; version: number };
 type WorkflowDraftNode = {
   id: string;
@@ -167,29 +165,6 @@ const defaultAgent = {
   ],
 };
 
-const workflowDemoAgents = [
-  {
-    id: "project-manager",
-    name: "Gerente de Projetos",
-    system_prompt: "Transforme o problema recebido em um backlog estruturado de User Stories, com critérios de aceitação, prioridades, dependências, riscos, dúvidas e premissas. Não invente requisitos.",
-    model: "qwen3:14b",
-    retrieval_enabled: false,
-    retrieval_top_k: 3,
-    tools: [],
-    rules: [],
-  },
-  {
-    id: "data-architect",
-    name: "Arquiteto de Dados e Software",
-    system_prompt: "Receba o problema e o plano do gerente. Produza uma especificação técnica de arquitetura com contexto, escopo, requisitos, dados, integrações, fluxo, alternativas, riscos e decisões. Registre perguntas quando faltarem informações.",
-    model: "qwen3:14b",
-    retrieval_enabled: false,
-    retrieval_top_k: 3,
-    tools: [],
-    rules: [],
-  },
-];
-
 export default function App() {
   const [agentName, setAgentName] = useState(defaultAgent.name);
   const [systemPrompt, setSystemPrompt] = useState(defaultAgent.system_prompt);
@@ -207,13 +182,10 @@ export default function App() {
   const [selectedAgentId, setSelectedAgentId] = useState(defaultAgent.id);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tools, setTools] = useState<ToolDescriptor[]>([]);
-  const [workflowInput, setWorkflowInput] = useState("A empresa precisa criar um pipeline diário de dados de vendas a partir de arquivos CSV. O processo deve validar, deduplicar, enriquecer e disponibilizar os dados aprovados para relatórios.");
-  const [workflowName, setWorkflowName] = useState("Planejamento do ETL de vendas");
-  const [workflowInputSchema, setWorkflowInputSchema] = useState<Record<string, unknown> | null>(null);
-  const [workflowNodes, setWorkflowNodes] = useState<WorkflowDraftNode[]>([
-    { id: "node-1", agent_id: "project-manager" },
-    { id: "node-2", agent_id: "data-architect" },
-  ]);
+  const [workflowInput, setWorkflowInput] = useState("{}");
+  const [workflowName, setWorkflowName] = useState("Novo workflow");
+  const [workflowInputSchema, setWorkflowInputSchema] = useState("");
+  const [workflowNodes, setWorkflowNodes] = useState<WorkflowDraftNode[]>([]);
   const [workflowResponse, setWorkflowResponse] = useState<WorkflowRunResponse | null>(null);
   const [workflowLoading, setWorkflowLoading] = useState(false);
   const [workflowError, setWorkflowError] = useState("");
@@ -370,26 +342,10 @@ export default function App() {
     }
   }
 
-  async function ensureWorkflowAgents() {
-    const savedIds = new Set(agents.map((agent) => agent.id));
-    for (const demoAgent of workflowDemoAgents) {
-      if (savedIds.has(demoAgent.id)) continue;
-      const result = await fetch(`${API_URL}/v1/agents/drafts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(demoAgent),
-      });
-      if (!result.ok) throw new Error(`Não foi possível preparar o agente ${demoAgent.name}.`);
-    }
-    setAgents((current) => [
-      ...workflowDemoAgents.map((agent) => ({ id: agent.id, name: agent.name, version: 1 })),
-      ...current.filter((agent) => !workflowDemoAgents.some((demoAgent) => demoAgent.id === agent.id)),
-    ]);
-  }
-
   function addWorkflowNode() {
-    const fallbackAgent = agents[0]?.id ?? workflowDemoAgents[0].id;
-    setWorkflowNodes((current) => [...current, { id: `node-${Date.now()}`, agent_id: fallbackAgent }]);
+    const firstAgent = agents[0];
+    if (!firstAgent) return;
+    setWorkflowNodes((current) => [...current, { id: `node-${Date.now()}`, agent_id: firstAgent.id }]);
   }
 
   function addWorkflowToolNode() {
@@ -421,6 +377,14 @@ export default function App() {
   }
 
   function currentWorkflowDefinition() {
+    let inputSchema: Record<string, unknown> | undefined;
+    if (workflowInputSchema.trim()) {
+      const parsedSchema: unknown = JSON.parse(workflowInputSchema);
+      if (!parsedSchema || typeof parsedSchema !== "object" || Array.isArray(parsedSchema)) {
+        throw new Error("O contrato de entrada precisa ser um JSON Schema objeto.");
+      }
+      inputSchema = parsedSchema as Record<string, unknown>;
+    }
     return {
       id: workflowName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "workflow",
       name: workflowName,
@@ -431,17 +395,20 @@ export default function App() {
         ...(node.kind === "tool" ? { tool_name: node.tool_name } : { agent_id: node.agent_id }),
         ...(node.input_schema !== undefined ? { input_schema: node.input_schema } : {}),
         ...(node.output_schema !== undefined ? { output_schema: node.output_schema } : {}),
-        ...(index === 0 ? {} : { input_mapping: { previous_artifact: workflowNodes[index - 1].id, source_problem: "input" } }),
       })),
       edges: workflowNodes.slice(1).map((node, index) => ({ source_node_id: workflowNodes[index].id, target_node_id: node.id })),
       entry_node: workflowNodes[0].id,
       output_node: workflowNodes[workflowNodes.length - 1].id,
-      ...(workflowInputSchema !== null ? { input_schema: workflowInputSchema } : {}),
+      ...(inputSchema ? { input_schema: inputSchema } : {}),
     };
   }
 
   async function saveWorkflow() {
     if (workflowSaveState === "saving") return;
+    if (!workflowNodes.length) {
+      setWorkflowError("Adicione ao menos um nó antes de salvar o workflow.");
+      return;
+    }
     setWorkflowSaveState("saving");
     setWorkflowError("");
     try {
@@ -453,7 +420,7 @@ export default function App() {
       if (!result.ok) throw new Error(`Não foi possível salvar o workflow (HTTP ${result.status}).`);
       const saved = await result.json() as SavedWorkflowResponse;
       setWorkflowName(saved.workflow.name);
-      setWorkflowInputSchema(saved.workflow.input_schema ?? null);
+      setWorkflowInputSchema(saved.workflow.input_schema ? JSON.stringify(saved.workflow.input_schema, null, 2) : "");
       setWorkflowNodes(saved.workflow.nodes);
       setSavedWorkflows((current) => {
         const summary = { id: saved.workflow.id, name: saved.workflow.name, version: saved.version };
@@ -474,7 +441,7 @@ export default function App() {
       if (!result.ok) throw new Error(`Não foi possível carregar o workflow (HTTP ${result.status}).`);
       const saved = await result.json() as SavedWorkflowResponse;
       setWorkflowName(saved.workflow.name);
-      setWorkflowInputSchema(saved.workflow.input_schema ?? null);
+      setWorkflowInputSchema(saved.workflow.input_schema ? JSON.stringify(saved.workflow.input_schema, null, 2) : "");
       setWorkflowNodes(saved.workflow.nodes);
       setWorkflowResponse(null);
       setWorkflowSaveState("idle");
@@ -497,18 +464,32 @@ export default function App() {
 
   async function runWorkflow(event: React.FormEvent) {
     event.preventDefault();
-    if (!workflowInput.trim() || workflowLoading) return;
+    if (workflowLoading) return;
+    if (!workflowNodes.length) {
+      setWorkflowError("Adicione ao menos um nó antes de executar o workflow.");
+      return;
+    }
+    let parsedInput: unknown;
+    try {
+      parsedInput = JSON.parse(workflowInput);
+    } catch {
+      setWorkflowError("A entrada do workflow precisa ser um JSON válido.");
+      return;
+    }
+    if (!parsedInput || typeof parsedInput !== "object" || Array.isArray(parsedInput)) {
+      setWorkflowError("A entrada do workflow precisa ser um objeto JSON.");
+      return;
+    }
     setWorkflowLoading(true);
     setWorkflowError("");
     try {
-      await ensureWorkflowAgents();
       const result = await fetch(`${API_URL}/v1/workflows/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           workflow: currentWorkflowDefinition(),
           input: {
-            problem: workflowInput,
+            ...parsedInput,
             ...(transcription?.source_artifact_id ? { source_artifact_id: transcription.source_artifact_id } : {}),
           },
           user_id: "local-user",
@@ -537,7 +518,7 @@ export default function App() {
       }
       const nextTranscription = await result.json() as TranscriptionResponse;
       setTranscription(nextTranscription);
-      setWorkflowInput(nextTranscription.text);
+      setWorkflowInput(JSON.stringify({ text: nextTranscription.text }, null, 2));
     } catch (requestError) {
       setWorkflowError(requestError instanceof Error ? requestError.message : "Não foi possível transcrever o áudio.");
     } finally {
@@ -582,7 +563,6 @@ export default function App() {
           <nav className="nav-list" aria-label="Agent sections">
             <button className={`nav-item ${activeSection === "builder" ? "active" : ""}`} onClick={() => setActiveSection("builder")}><Activity size={16} /> Builder canvas</button>
             <button className={`nav-item ${activeSection === "workflow" ? "active" : ""}`} onClick={() => setActiveSection("workflow")}><Workflow size={16} /> Workflows</button>
-            <button className={`nav-item ${activeSection === "maintenance" ? "active" : ""}`} onClick={() => setActiveSection("maintenance")}><CarFront size={16} /> Manutenção</button>
             <button className={`nav-item ${activeSection === "definition" ? "active" : ""}`} onClick={() => setActiveSection("definition")}><Layers3 size={16} /> Definition</button>
             <button className={`nav-item ${activeSection === "memory" ? "active" : ""}`} onClick={() => setActiveSection("memory")}><Database size={16} /> Memory</button>
             <button className={`nav-item ${activeSection === "trace" ? "active" : ""}`} onClick={() => setActiveSection("trace")}><GitBranch size={16} /> Trace</button>
@@ -661,7 +641,7 @@ export default function App() {
             <div className="workflow-page">
               <div className="panel-heading">
                 <div>
-                  <div className="eyebrow">Workflow demo</div>
+                  <div className="eyebrow">Workflow builder</div>
                   <h2>{workflowName || "Novo workflow"}</h2>
                 </div>
                 <div className="run-count"><span className="pulse" /> {workflowNodes.length} nós · linear</div>
@@ -672,17 +652,22 @@ export default function App() {
                   <label>Nome do workflow</label>
                   <input value={workflowName} onChange={(event) => setWorkflowName(event.target.value)} />
                 </div>
-                <div className="workflow-config__meta"><span>Composição atual</span><strong>{workflowNodes.filter((node) => (node.kind ?? "agent") === "agent").length} agentes · {workflowNodes.filter((node) => node.kind === "tool").length} tools</strong></div>
+                <div className="workflow-config__meta"><span>Composição atual</span><strong>{workflowNodes.length} nós · {workflowNodes.filter((node) => (node.kind ?? "agent") === "agent").length} agentes · {workflowNodes.filter((node) => node.kind === "tool").length} tools</strong></div>
+              </div>
+
+              <div className="field-group field-group--full">
+                <label>Contrato de entrada (JSON Schema, opcional)</label>
+                <textarea value={workflowInputSchema} onChange={(event) => setWorkflowInputSchema(event.target.value)} rows={5} placeholder={'{"type":"object","properties":{}}'} />
               </div>
 
               <div className="workflow-saved">
-                <div className="workflow-saved__heading"><div><div className="eyebrow">Saved workflows</div><strong>{savedWorkflows.length ? `${savedWorkflows.length} disponíveis` : "Nenhum salvo ainda"}</strong></div><button type="button" className="secondary-btn" onClick={saveWorkflow} disabled={workflowSaveState === "saving"}><Check size={15} />{workflowSaveState === "saving" ? "Salvando..." : workflowSaveState === "saved" ? "Salvo" : workflowSaveState === "error" ? "Falhou" : "Salvar workflow"}</button></div>
+                <div className="workflow-saved__heading"><div><div className="eyebrow">Saved workflows</div><strong>{savedWorkflows.length ? `${savedWorkflows.length} disponíveis` : "Nenhum salvo ainda"}</strong></div><button type="button" className="secondary-btn" onClick={saveWorkflow} disabled={workflowSaveState === "saving" || !workflowNodes.length}><Check size={15} />{workflowSaveState === "saving" ? "Salvando..." : workflowSaveState === "saved" ? "Salvo" : workflowSaveState === "error" ? "Falhou" : "Salvar workflow"}</button></div>
                 {savedWorkflows.length > 0 && <div className="workflow-saved__list">{savedWorkflows.map((workflow) => <div className="workflow-saved__item" key={workflow.id}><button type="button" onClick={() => loadWorkflow(workflow.id)}><strong>{workflow.name}</strong><small>v{workflow.version} · {workflow.id}</small></button><button type="button" onClick={() => deleteWorkflow(workflow)} aria-label={`Apagar ${workflow.name}`} title="Apagar workflow"><Trash2 size={15} /></button></div>)}</div>}
               </div>
 
               <div className="workflow-audio">
                 <div className="workflow-audio__heading">
-                  <div><div className="eyebrow">Audio input</div><h3>Transcribe a problem</h3></div>
+                  <div><div className="eyebrow">Audio input</div><h3>Transcribe audio input</h3></div>
                   <FileAudio size={19} />
                 </div>
                 <div className="workflow-audio__controls">
@@ -700,14 +685,15 @@ export default function App() {
               </div>
 
               <div className="workflow-canvas">
+                {!workflowNodes.length && <div className="inspector-empty workflow-empty"><Workflow size={28} /><p>Adicione nós para compor um workflow. Agentes e tools são selecionados do catálogo configurado.</p></div>}
                 {workflowNodes.map((node, index) => {
-                  const selectedAgent = [...workflowDemoAgents, ...agents].find((agent) => agent.id === node.agent_id);
+                  const selectedAgent = agents.find((agent) => agent.id === node.agent_id);
                   const selectedTool = tools.find((tool) => tool.name === node.tool_name);
                   const isToolNode = node.kind === "tool";
                   return (
                     <div className="workflow-node-row" key={node.id}>
-                      <div className={`workflow-node ${isToolNode ? "workflow-node--tool" : index === 0 ? "workflow-node--pm" : "workflow-node--architect"}`}>
-                        <div className="workflow-node__icon">{isToolNode ? <Wand2 size={18} /> : index === 0 ? <Bot size={18} /> : <Layers3 size={18} />}</div>
+                      <div className={`workflow-node ${isToolNode ? "workflow-node--tool" : "workflow-node--agent"}`}>
+                        <div className="workflow-node__icon">{isToolNode ? <Wand2 size={18} /> : <Bot size={18} />}</div>
                         <div>
                           <span>{isToolNode ? "TOOL" : "AGENT"} · {String(index + 1).padStart(2, "0")}</span>
                           {isToolNode ? (
@@ -716,7 +702,7 @@ export default function App() {
                             </select>
                           ) : (
                             <select value={node.agent_id} onChange={(event) => updateWorkflowNode(node.id, event.target.value)} aria-label={`Agent node ${index + 1}`}>
-                              {[...workflowDemoAgents, ...agents.filter((agent) => !workflowDemoAgents.some((demoAgent) => demoAgent.id === agent.id))].map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                              {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
                             </select>
                           )}
                           <small>{isToolNode ? `${selectedTool?.source ?? "tool"} · ${selectedTool?.output_type ?? "output"}` : selectedAgent?.id ?? "Selecione um agente salvo."}</small>
@@ -724,7 +710,7 @@ export default function App() {
                         <div className="workflow-node__controls">
                           <button type="button" onClick={() => moveWorkflowNode(index, -1)} disabled={index === 0} aria-label="Move node up">↑</button>
                           <button type="button" onClick={() => moveWorkflowNode(index, 1)} disabled={index === workflowNodes.length - 1} aria-label="Move node down">↓</button>
-                          <button type="button" onClick={() => removeWorkflowNode(node.id)} disabled={workflowNodes.length === 1} aria-label="Remove node">×</button>
+                          <button type="button" onClick={() => removeWorkflowNode(node.id)} aria-label="Remove node">×</button>
                         </div>
                       </div>
                       {index < workflowNodes.length - 1 && <div className="workflow-connector"><span>artifact</span><div /></div>}
@@ -732,19 +718,19 @@ export default function App() {
                   );
                 })}
                 <div className="workflow-add-actions">
-                  <button type="button" className="workflow-add-node" onClick={addWorkflowNode}><Plus size={16} /> Add agent node</button>
+                  <button type="button" className="workflow-add-node" onClick={addWorkflowNode} disabled={!agents.length}><Plus size={16} /> Add agent node</button>
                   <button type="button" className="workflow-add-node workflow-add-node--tool" onClick={addWorkflowToolNode} disabled={!tools.length}><Wand2 size={16} /> Add tool node</button>
                 </div>
               </div>
 
               <form className="workflow-input" onSubmit={runWorkflow}>
                 <div className="field-group field-group--full">
-                  <label>Problema de entrada</label>
-                  <textarea value={workflowInput} onChange={(event) => setWorkflowInput(event.target.value)} rows={6} />
+                  <label>Entrada do workflow (JSON)</label>
+                  <textarea value={workflowInput} onChange={(event) => setWorkflowInput(event.target.value)} rows={6} placeholder={'{"input":"..."}'} />
                 </div>
                 <div className="workflow-actions">
-                  <span>Os agentes demo serão salvos como drafts automaticamente.</span>
-                  <button type="submit" className="composer-button" disabled={workflowLoading}>
+                  <span>Informe um objeto JSON compatível com o contrato de entrada, se definido.</span>
+                  <button type="submit" className="composer-button" disabled={workflowLoading || !workflowNodes.length}>
                     {workflowLoading ? <LoaderCircle className="spin" size={17} /> : <Play size={17} />}
                     {workflowLoading ? "Executando workflow" : "Executar workflow"}
                   </button>
@@ -760,7 +746,7 @@ export default function App() {
                     <span className="trace-status"><Check size={15} /> {workflowResponse.run.status}</span>
                   </div>
                   <div className="workflow-metrics">
-                    <div><span>Agentes</span><strong>{workflowResponse.run.node_runs.length}</strong></div>
+                    <div><span>Nós</span><strong>{workflowResponse.run.node_runs.length}</strong></div>
                     <div><span>Tokens</span><strong>{workflowResponse.run.total_tokens}</strong></div>
                     <div><span>Custo</span><strong>{workflowResponse.run.estimated_cost === null ? "N/D" : `${workflowResponse.run.cost_currency ?? "USD"} ${workflowResponse.run.estimated_cost.toFixed(2)}`}</strong></div>
                     <div><span>Duração</span><strong>{formatDuration(workflowResponse.run.duration_ms)}</strong></div>
@@ -769,14 +755,14 @@ export default function App() {
                     {workflowResponse.run.node_runs.map((nodeRun, index) => (
                       <div className="workflow-node-run" key={nodeRun.node_id}>
                         <span className="trace-index">0{index + 1}</span>
-                        <div><strong>{nodeRun.kind === "tool" ? nodeRun.tool_name ?? "Tool" : [...workflowDemoAgents, ...agents].find((agent) => agent.id === workflowNodes[index]?.agent_id)?.name ?? nodeRun.node_id}</strong><small>{nodeRun.status} · {nodeRun.total_tokens} tokens · {formatDuration(nodeRun.duration_ms)}</small></div>
+                        <div><strong>{nodeRun.kind === "tool" ? nodeRun.tool_name ?? "Tool" : agents.find((agent) => agent.id === workflowNodes[index]?.agent_id)?.name ?? nodeRun.node_id}</strong><small>{nodeRun.status} · {nodeRun.total_tokens} tokens · {formatDuration(nodeRun.duration_ms)}</small></div>
                         <Check size={15} />
                       </div>
                     ))}
                   </div>
                   <div className="workflow-artifact">
-                    <div className="workflow-artifact__header"><FileOutput size={16} /><strong>Artefato final · arquitetura</strong><span>{workflowResponse.output.type}</span></div>
-                    <div className="answer-content"><ReactMarkdown remarkPlugins={[remarkGfm]}>{workflowResponse.output.content}</ReactMarkdown></div>
+                    <div className="workflow-artifact__header"><FileOutput size={16} /><strong>Artefato final</strong><span>{workflowResponse.output.type}</span></div>
+                    <div className="answer-content">{typeof workflowResponse.output.content === "string" ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{workflowResponse.output.content}</ReactMarkdown> : <pre>{JSON.stringify(workflowResponse.output.content, null, 2)}</pre>}</div>
                   </div>
                 </div>
               ) : (
@@ -797,8 +783,6 @@ export default function App() {
               <pre>{JSON.stringify(generatedAgent, null, 2)}</pre>
             </div>
           )}
-
-          {activeSection === "maintenance" && <MaintenanceExtraction />}
 
           {activeSection === "memory" && (
             <div className="definition-panel definition-panel--section">

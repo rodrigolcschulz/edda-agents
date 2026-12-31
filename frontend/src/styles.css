@@ -203,14 +203,11 @@ button { cursor: pointer; }
 .workflow-node-row { display: grid; justify-items: center; }
 .workflow-node { min-height: 125px; display: grid; grid-template-columns: 38px 1fr 16px; align-items: start; gap: 11px; padding: 17px; border: 1px solid #31545a; border-radius: 10px; background: rgba(9, 19, 23, .9); box-shadow: 0 12px 30px rgba(0, 0, 0, .14); }
 .workflow-node-row .workflow-node { width: min(100%, 540px); }
-.workflow-node--pm { border-color: rgba(102, 197, 163, .55); }
-.workflow-node--architect { border-color: rgba(228, 183, 104, .6); }
+.workflow-node--agent { border-color: rgba(102, 197, 163, .55); }
 .workflow-node--tool { border-color: rgba(126, 177, 222, .6); }
 .workflow-node__icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: #092025; background: #78cdb5; }
-.workflow-node--architect .workflow-node__icon { color: #2d2110; background: #e4b768; }
 .workflow-node--tool .workflow-node__icon { color: #102438; background: #7eb1de; }
 .workflow-node span { display: block; color: #88bdb0; font-size: 9px; letter-spacing: .14em; }
-.workflow-node--architect span { color: #d7b676; }
 .workflow-node--tool span { color: #9ec6e7; }
 .workflow-node select { display: block; width: 100%; margin-top: 7px; border: 0; padding: 0 18px 0 0; color: #eef5f3; background: #101f25; font-size: 14px; font-weight: 700; color-scheme: dark; }
 .workflow-node select option { color: #eef5f3; background: #101f25; }
@@ -253,48 +250,6 @@ button { cursor: pointer; }
 .workflow-empty { margin-top: 18px; }
 .workflow-identifiers { margin-top: 24px; }
 
-.maintenance-page { max-width: 980px; }
-.maintenance-intro { margin: 10px 0 0; }
-.maintenance-input, .maintenance-result { margin-top: 20px; padding: 18px; border: 1px solid #213640; border-radius: 12px; background: rgba(14, 24, 30, .9); }
-.maintenance-modes { display: flex; gap: 8px; margin-bottom: 18px; }
-.maintenance-modes button { display: inline-flex; align-items: center; gap: 7px; border: 1px solid #29424b; border-radius: 8px; padding: 8px 13px; color: #a9bdc1; background: rgba(8, 15, 18, .8); }
-.maintenance-modes button.active { border-color: #66c5a3; color: #e5f2ef; background: rgba(102, 197, 163, .13); }
-.maintenance-input .field-group small, .maintenance-file-area > small { color: #829da4; font-size: 10px; }
-.maintenance-file-area { display: grid; gap: 10px; }
-.maintenance-file-picker { min-height: 48px; }
-.maintenance-image-preview { max-width: min(100%, 560px); max-height: 360px; justify-self: start; object-fit: contain; border: 1px solid #29424b; border-radius: 8px; background: #080f12; }
-.maintenance-audio-preview { width: min(100%, 560px); }
-.maintenance-language { max-width: 240px; margin-top: 8px; }
-.maintenance-submit-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 15px; color: #829da4; font-size: 11px; }
-.maintenance-status { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: #b6d8d1; font-size: 12px; }
-.maintenance-result { display: grid; gap: 16px; }
-.maintenance-result-heading, .maintenance-service-heading, .maintenance-services-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.maintenance-result-heading h3 { margin: 6px 0 0; color: #e5f2ef; font-size: 17px; }
-.maintenance-identifiers { display: flex; flex-wrap: wrap; gap: 10px 20px; color: #829da4; font-size: 10px; }
-.maintenance-identifiers code { color: #b6d8d1; overflow-wrap: anywhere; }
-.maintenance-review-alert { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid rgba(228, 183, 104, .45); border-radius: 8px; color: #e4b768; background: rgba(125, 88, 35, .15); }
-.maintenance-review-alert div { display: grid; gap: 3px; }
-.maintenance-review-alert span { color: #c3b28d; font-size: 11px; }
-.maintenance-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.maintenance-vehicle { min-width: 0; margin: 0; padding: 14px; border: 1px solid #29424b; border-radius: 9px; }
-.maintenance-vehicle legend { padding: 0 6px; color: #9bb0b9; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
-.maintenance-services-heading { padding-top: 4px; }
-.maintenance-services-heading strong { display: block; margin-top: 5px; color: #dce9e9; font-size: 13px; }
-.maintenance-service { display: grid; gap: 13px; padding: 14px; border: 1px solid #29424b; border-radius: 9px; background: rgba(8, 15, 18, .45); }
-.maintenance-service-heading strong { color: #dce9e9; font-size: 12px; }
-.maintenance-remove { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid #49343a; border-radius: 7px; color: #e5aa9d; background: rgba(125, 46, 46, .14); }
-.maintenance-fields--details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.maintenance-fields .field-group { min-width: 0; }
-.maintenance-fields .field-group input, .maintenance-fields .field-group textarea, .maintenance-review .field-group textarea { width: 100%; border: 1px solid #29424b; border-radius: 8px; background: rgba(8, 15, 18, .8); color: #e6eff0; padding: 9px 10px; }
-.maintenance-fields .field-group textarea, .maintenance-review .field-group textarea { resize: vertical; }
-.maintenance-review { display: grid; gap: 12px; padding: 14px; border: 1px solid #29424b; border-radius: 9px; }
-.maintenance-original { border-top: 1px solid #263d46; padding-top: 13px; color: #b6d8d1; font-size: 12px; }
-.maintenance-original summary { cursor: pointer; }
-.maintenance-original pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border-radius: 8px; color: #c5d5d6; background: rgba(8, 15, 18, .8); }
-.maintenance-original p { color: #9fb4ba; overflow-wrap: anywhere; }
-.maintenance-export-note { display: flex; align-items: center; gap: 8px; color: #8fd8c0; font-size: 11px; }
-.maintenance-empty { margin-top: 20px; }
-
 @media (max-width: 1100px) {
   .workspace { grid-template-columns: 220px minmax(0, 1fr); }
   .inspector { grid-column: 1 / -1; border-left: 0; border-top: 1px solid #203039; }
@@ -322,7 +277,4 @@ button { cursor: pointer; }
   .composer-button { width: 100%; }
   .workflow-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workflow-result__heading { align-items: flex-start; flex-direction: column; }
-  .maintenance-submit-row, .maintenance-result-heading, .maintenance-services-heading { align-items: stretch; flex-direction: column; }
-  .maintenance-fields, .maintenance-fields--details { grid-template-columns: 1fr; }
-  .maintenance-modes { overflow-x: auto; }
 }

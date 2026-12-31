@@ -267,6 +267,8 @@ Nesse ponto, uma ferramenta de migrations como Alembic passa a ser adequada. Nao
 
 ## 9. Evolucao do frontend
 
+O frontend apresenta workflows como composicoes genericas de agentes e tools registradas. A entrada e um objeto JSON, e o contrato de entrada pode ser definido como JSON Schema opcional. Contratos de dominio pertencem a definicao e a execucao do workflow no backend; nao exigem uma tela ou categoria de produto especifica.
+
 O builder atual pode evoluir em etapas:
 
 1. substituir os toggles de capacidades por um canvas real de nos e arestas;
