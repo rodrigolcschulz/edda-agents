@@ -11,6 +11,7 @@ import {
   Layers3,
   LoaderCircle,
   MessageSquareText,
+  Search,
   Send,
   Shield,
   Sparkles,
@@ -195,6 +196,7 @@ export default function App() {
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [selectedAgentId, setSelectedAgentId] = useState(defaultAgent.id);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [agentSearch, setAgentSearch] = useState("");
   const [tools, setTools] = useState<ToolDescriptor[]>([]);
   const [workflowInput, setWorkflowInput] = useState("{}");
   const [maintenanceSourceText, setMaintenanceSourceText] = useState("");
@@ -212,6 +214,7 @@ export default function App() {
   const [transcription, setTranscription] = useState<TranscriptionResponse | null>(null);
   const [transcriptionLoading, setTranscriptionLoading] = useState(false);
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowSummary[]>([]);
+  const [workflowSearch, setWorkflowSearch] = useState("");
   const [workflowSaveState, setWorkflowSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
   const generatedAgent = useMemo(
@@ -227,6 +230,18 @@ export default function App() {
     }),
     [agentName, model, retrievalEnabled, systemPrompt, selectedAgentId],
   );
+
+  const filteredAgents = useMemo(() => {
+    const query = agentSearch.trim().toLowerCase();
+    return query ? agents.filter((agent) => agent.name.toLowerCase().includes(query)) : agents;
+  }, [agentSearch, agents]);
+
+  const filteredWorkflows = useMemo(() => {
+    const query = workflowSearch.trim().toLowerCase();
+    return query
+      ? savedWorkflows.filter((workflow) => workflow.name.toLowerCase().includes(query))
+      : savedWorkflows;
+  }, [savedWorkflows, workflowSearch]);
 
   useEffect(() => {
     fetch(`${API_URL}/v1/agents/catalog`)
@@ -782,7 +797,32 @@ export default function App() {
                   </div>
                 </div>
                 {workflowManaged && <p className="muted">Workflow de exemplo gerenciado pela plataforma. A definição é protegida; altere apenas a entrada para executar.</p>}
-                {savedWorkflows.length > 0 && <div className="workflow-saved__list">{savedWorkflows.map((workflow) => <div className="workflow-saved__item" key={workflow.id}><button type="button" onClick={() => loadWorkflow(workflow.id)}><strong>{workflow.name}{workflow.managed ? " · exemplo" : ""}</strong><small>v{workflow.version} · {workflow.id}</small></button>{!workflow.managed && <button type="button" onClick={() => deleteWorkflow(workflow)} aria-label={`Apagar ${workflow.name}`} title="Apagar workflow"><Trash2 size={15} /></button>}</div>)}</div>}
+                {savedWorkflows.length > 0 && (
+                  <>
+                    <label className="catalog-search">
+                      <Search size={15} aria-hidden="true" />
+                      <input
+                        type="search"
+                        value={workflowSearch}
+                        onChange={(event) => setWorkflowSearch(event.target.value)}
+                        placeholder="Pesquisar workflow por nome"
+                        aria-label="Pesquisar workflows por nome"
+                      />
+                    </label>
+                    <div className="workflow-saved__list">
+                      {filteredWorkflows.map((workflow) => (
+                        <div className="workflow-saved__item" key={workflow.id}>
+                          <button type="button" onClick={() => loadWorkflow(workflow.id)}>
+                            <strong>{workflow.name}{workflow.managed ? " · exemplo" : ""}</strong>
+                            <small>v{workflow.version} · {workflow.id}</small>
+                          </button>
+                          {!workflow.managed && <button type="button" onClick={() => deleteWorkflow(workflow)} aria-label={`Apagar ${workflow.name}`} title="Apagar workflow"><Trash2 size={15} /></button>}
+                        </div>
+                      ))}
+                    </div>
+                    {!filteredWorkflows.length && <p className="catalog-search-empty">Nenhum workflow encontrado.</p>}
+                  </>
+                )}
               </div>
 
               <div className="workflow-audio">
@@ -1034,7 +1074,17 @@ export default function App() {
                     <span>New agent</span>
                   </button>
                 </div>
-                {agents.length ? agents.map((agent) => (
+                <label className="catalog-search">
+                  <Search size={15} aria-hidden="true" />
+                  <input
+                    type="search"
+                    value={agentSearch}
+                    onChange={(event) => setAgentSearch(event.target.value)}
+                    placeholder="Pesquisar agente por nome"
+                    aria-label="Pesquisar agentes por nome"
+                  />
+                </label>
+                {filteredAgents.length ? filteredAgents.map((agent) => (
                   <div className={`agent-list-item ${selectedAgentId === agent.id ? "active" : ""}`} key={agent.id}>
                     <button type="button" className="agent-list-select" onClick={() => loadAgent(agent.id)} disabled={agent.managed}>
                       <span>{agent.name}</span>
@@ -1046,7 +1096,7 @@ export default function App() {
                       </button>
                     )}
                   </div>
-                )) : <p className="agent-list-empty">No agents available yet.</p>}
+                )) : <p className="agent-list-empty">{agents.length ? "Nenhum agente encontrado." : "No agents available yet."}</p>}
               </div>
             </div>
           )}

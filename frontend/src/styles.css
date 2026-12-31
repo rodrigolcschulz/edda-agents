@@ -4,6 +4,12 @@
 .workflow-saved__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .workflow-saved__actions { display: flex; align-items: center; gap: 8px; }
 .workflow-saved__heading strong { display: block; margin-top: 4px; color: #dce9e9; font-size: 13px; }
+.catalog-search { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 8px 10px; border: 1px solid #29424b; border-radius: 8px; color: #829da4; background: rgba(8, 15, 18, .65); }
+.catalog-search:focus-within { border-color: #66c5a3; }
+.catalog-search input { width: 100%; min-width: 0; border: 0; outline: 0; color: #e9f0f2; background: transparent; font: inherit; font-size: 12px; }
+.catalog-search input::placeholder { color: #789099; }
+.catalog-search input::-webkit-search-cancel-button { cursor: pointer; }
+.catalog-search-empty { margin: 10px 0 0; color: #8ea4ac; font-size: 12px; }
 .workflow-saved__list { display: grid; gap: 7px; margin-top: 12px; }
 .workflow-saved__item { display: flex; align-items: center; gap: 8px; border-top: 1px solid #213640; padding-top: 8px; }
 .workflow-saved__item > button:first-child { display: grid; flex: 1; gap: 2px; min-width: 0; border: 0; padding: 0; color: #c9d9dc; background: transparent; text-align: left; }
