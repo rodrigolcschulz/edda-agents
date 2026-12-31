@@ -15,6 +15,8 @@ class ModelPricing:
 DEFAULT_PRICING: dict[str, ModelPricing] = {
     "gpt-4o-mini": ModelPricing("openai", Decimal("0.15"), Decimal("0.60")),
     "gpt-4o": ModelPricing("openai", Decimal("2.50"), Decimal("10.00")),
+    "gpt-5.4-mini": ModelPricing("openai", Decimal("0.75"), Decimal("4.50")),
+    "gpt-6-luna": ModelPricing("openai", Decimal("0.10"), Decimal("0.50")),
     "qwen3:14b": ModelPricing("ollama", Decimal("0"), Decimal("0")),
     "local-deterministic": ModelPricing("local", Decimal("0"), Decimal("0")),
 }
@@ -35,4 +37,4 @@ def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> Decimal 
 
 
 def pricing_version() -> str:
-    return os.getenv("MODEL_PRICING_VERSION", "2026-09-local-1")
+    return os.getenv("MODEL_PRICING_VERSION", "2026-12-openai-1")

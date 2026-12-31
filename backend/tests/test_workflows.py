@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 
 import pytest
 
@@ -8,6 +9,7 @@ from app.graph.workflow import WorkflowRuntime
 from app.memory.store import InMemoryStore
 from app.models.agent import AgentDefinition, ToolDescriptor
 from app.models.workflow import WorkflowDefinition, WorkflowEdge, WorkflowNode
+from app.observability.pricing import estimate_cost
 from app.tools.registry import ToolRegistry
 
 
@@ -100,6 +102,11 @@ def test_aggregates_tokens_and_costs_by_workflow_and_node() -> None:
     assert result.run.estimated_cost == 0.0000078
     assert result.run.models_used == ["gpt-4o-mini"]
     assert [node_run.total_tokens for node_run in result.run.node_runs] == [14, 14]
+
+
+def test_estimates_cost_for_benchmarked_maintenance_models() -> None:
+    assert estimate_cost("gpt-5.4-mini", 1560, 1515) == Decimal("0.0079875")
+    assert estimate_cost("gpt-6-luna", 1560, 3104) == Decimal("0.001708")
 
 
 def test_runs_tool_node_before_agent_node() -> None:

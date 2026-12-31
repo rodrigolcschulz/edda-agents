@@ -56,6 +56,7 @@ from app.tools.registry import ToolRegistry
 from app.tools.sandbox import SandboxedTool
 from app.tools.transcription import FasterWhisperTranscriptionTool
 from app.workflows.maintenance import (
+    DEFAULT_MAINTENANCE_MODEL,
     DEFAULT_MAINTENANCE_RESPONSE_BYTES,
     MAINTENANCE_AGENT_ID,
     MAINTENANCE_WORKFLOW_ID,
@@ -94,10 +95,16 @@ class _AsyncLangfuseTracer:
 
 
 _maintenance_async_tracer = _AsyncLangfuseTracer(_maintenance_tracer)
-_maintenance_model = OllamaModel(
-    os.getenv("MAINTENANCE_MODEL", "qwen3:14b"),
-    timeout=_MAINTENANCE_MODEL_TIMEOUT_SECONDS,
-)
+
+
+def _create_maintenance_model(model_name: str) -> OpenAIModel | OllamaModel:
+    if model_name.startswith("gpt-"):
+        return OpenAIModel(model_name, timeout=_MAINTENANCE_MODEL_TIMEOUT_SECONDS)
+    return OllamaModel(model_name, timeout=_MAINTENANCE_MODEL_TIMEOUT_SECONDS)
+
+
+_maintenance_model_name = os.getenv("MAINTENANCE_MODEL", DEFAULT_MAINTENANCE_MODEL)
+_maintenance_model = _create_maintenance_model(_maintenance_model_name)
 _vision_model_name = os.getenv("MAINTENANCE_VISION_MODEL")
 _maintenance_vision_model = (
     OllamaModel(_vision_model_name, timeout=_MAINTENANCE_MODEL_TIMEOUT_SECONDS)
@@ -475,7 +482,7 @@ register_maintenance_validation_tool(tools)
 
 
 class _BoundedMaintenanceModel:
-    def __init__(self, model: OllamaModel) -> None:
+    def __init__(self, model: OpenAIModel | OllamaModel) -> None:
         self._model = model
         self.model = model.model
 

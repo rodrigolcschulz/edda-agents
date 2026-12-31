@@ -18,6 +18,7 @@ from app.models.agent import AgentDefinition
 from app.models.maintenance import MaintenanceExtractionRequest
 from app.models.workflow import Artifact, WorkflowDefinition, WorkflowExecutionRequest, WorkflowRun
 from app.workflows.maintenance import (
+    DEFAULT_MAINTENANCE_MODEL,
     MAINTENANCE_WORKFLOW_ID,
     build_maintenance_workflow,
     ensure_maintenance_workflow,
@@ -37,6 +38,12 @@ _MODEL_OUTPUT = json.dumps(
     }
 )
 _ARTIFACT_ID = "7e5f88c1-3a4d-4479-a809-82f5ca3f07f1"
+
+
+def test_maintenance_default_uses_openai_but_ollama_override_is_supported() -> None:
+    assert DEFAULT_MAINTENANCE_MODEL == "gpt-6-luna"
+    assert isinstance(main._create_maintenance_model(DEFAULT_MAINTENANCE_MODEL), main.OpenAIModel)
+    assert isinstance(main._create_maintenance_model("qwen3:8b"), main.OllamaModel)
 
 
 class FakeModel:

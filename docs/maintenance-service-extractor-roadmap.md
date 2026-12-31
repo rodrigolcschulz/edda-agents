@@ -321,7 +321,8 @@ Execuções que excedem o limite HTTP retornam 504 e ficam registradas como
 falhas; a chamada de modelo/transcrição já iniciada pode terminar em background.
 Imagens requerem um modelo Ollama multimodal configurado em
 `MAINTENANCE_VISION_MODEL`; o modelo textual usa `MAINTENANCE_MODEL` (padrão
-`qwen3:14b`).
+`gpt-6-luna`, via `OPENAI_API_KEY`/`OPEN_AI_API_KEY`). Defina um nome de modelo
+Ollama, como `qwen3:8b`, para usar Ollama no lugar dele.
 
 **Autenticação:** a API atual não implementa autenticação. O endpoint deve ficar
 restrito a uma rede confiável e não deve ser exposto publicamente; antes de uso
@@ -336,6 +337,59 @@ ou na aplicação.
 - [ ] Avaliar execução assíncrona, retries, autenticação, retenção e isolamento por usuário antes de produção.
 
 **Concluído quando:** mudanças no prompt/modelo podem ser comparadas contra uma baseline e falhas operacionais são observáveis.
+
+### Benchmark inicial de modelos — 2026-12-31
+
+Foi executado o workflow completo (`prepare-source` → `extract-maintenance` →
+`validate-maintenance`) sem alterar o prompt, o contrato ou o modelo padrão. As
+duas entradas foram texto; o timeout por chamada foi 90 segundos. Este é um
+smoke test de duas amostras, não conclui a avaliação P5.
+
+| Modelo | Amostra | Resultado |
+|---|---|---|
+| `qwen3:8b` | `data/88-mecanica.md` | Falhou na validação após 81,79 s: retornou `evidence_page` para uma entrada de texto, rejeitado pelo validador. |
+| `qwen3:8b` | `data/16_12_26_ar.md` | Workflow e verificações dos campos esperados passaram em 24,16 s (1.127 tokens de entrada, 1.752 de saída); revisão manual encontrou erro semântico descrito abaixo. |
+| `gpt-5.4-mini` | `data/88-mecanica.md` | Passou as cinco verificações (22 serviços e preços, total R$ 5.589, veículo e ausência de data/placa inventadas) em 7,29 s; 1.560 tokens de entrada e 1.515 de saída. |
+| `gpt-5.4-mini` | `data/16_12_26_ar.md` | Passou as sete verificações, inclusive sistema do ar-condicionado, data, placa, total e ausência de preços por serviço, em 2,82 s; 1.097 tokens de entrada e 354 de saída. |
+| `gpt-6-luna` | `data/88-mecanica.md` | Passou as cinco verificações em 14,55 s; 1.560 tokens de entrada e 3.104 de saída. |
+| `gpt-6-luna` | `data/16_12_26_ar.md` | Passou as sete verificações, incluindo sistema do ar-condicionado, em 5,62 s; 1.097 tokens de entrada e 833 de saída. |
+
+Estimativa de custo para as chamadas medidas, usando preços padrão por milhão
+de tokens publicados na [tabela oficial da OpenAI](https://developers.openai.com/api/docs/pricing)
+e sem aplicar desconto de tokens em cache. As taxas usadas foram US$ 0,75 /
+US$ 4,50 por milhão (entrada/saída) para `gpt-5.4-mini` e US$ 0,10 / US$ 0,50
+para `gpt-6-luna`:
+
+| Modelo | `88-mecanica.md` | `16_12_26_ar.md` | Total dos dois testes |
+|---|---:|---:|---:|
+| `gpt-5.4-mini` | US$ 0,0079875 | US$ 0,00241575 | US$ 0,01040325 |
+| `gpt-6-luna` | US$ 0,001708 | US$ 0,0005262 | US$ 0,0022342 |
+
+Para esses dois exemplos, `gpt-6-luna` custou aproximadamente 78,5% menos
+(US$ 0,0022342 contra US$ 0,01040325). São estimativas calculadas dos tokens
+reportados pelo benchmark; o valor faturado pode ser menor se houve cache de
+entrada.
+
+Verificações esperadas: `88-mecanica.md` contém 22 itens, total de R$ 5.589,
+HB20 1.6 2017 e não informa data nem placa. A referência
+`16_12_26_ar.md` contém três serviços, total de R$ 650, HB20x 2017, placa
+QAG72C2 e data 16/12/2026.
+
+Apesar de passar o contrato e os campos verificados na referência, o Qwen
+descreveu a carga de gás como serviço do sistema de combustível; o texto fonte
+trata do ar-condicionado. Portanto, a amostra não é considerada uma extração
+correta. No orçamento, além da falha de contrato, 81,79 s fica muito próximo do
+timeout de 90 s.
+
+O HTTP 401 com `expired_secret_key` indica que a credencial está expirada; não
+permite concluir se há crédito disponível. O saldo não foi verificado e o
+`gpt-4o-mini` continua sem benchmark; o erro acima refere-se à tentativa
+anterior. Nesta rodada, `gpt-5.4-mini` e `gpt-6-luna` passaram as verificações
+dos dois exemplos sem repetir o erro semântico observado no Qwen. O mini foi
+mais rápido e gerou menos tokens; o Luna também classificou corretamente os
+serviços e teve custo estimado menor. O padrão do extrator foi alterado para
+`gpt-6-luna`; duas amostras não certificam uso geral. O `qwen3:8b` continua sem
+aprovação.
 
 ## Contrato de saída
 

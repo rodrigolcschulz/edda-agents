@@ -20,7 +20,7 @@ MAINTENANCE_WORKFLOW_ID = "maintenance-service-extractor"
 MAINTENANCE_AGENT_ID = "maintenance-extractor-v1"
 MAINTENANCE_VALIDATION_TOOL = "maintenance.validate_extraction"
 DEFAULT_MAINTENANCE_RESPONSE_BYTES = 1024 * 1024
-DEFAULT_MAINTENANCE_MODEL = "qwen3:14b"
+DEFAULT_MAINTENANCE_MODEL = "gpt-6-luna"
 
 _EXTRACTION_SCHEMA = MaintenanceExtraction.model_json_schema()
 _WORKFLOW_INPUT_SCHEMA: dict[str, Any] = {

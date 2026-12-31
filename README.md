@@ -97,7 +97,7 @@ registra a migração e os próximos passos.
 
 > **Nota sobre LangSmith:** ele NÃO é open-source (plataforma fechada, self-host só em plano Enterprise). Por isso o tracing fica com Langfuse, que é MIT e self-hostável em todos os planos.
 
-> **Política de custos:** o ambiente local usa Ollama para inferência e Langfuse self-hosted para observabilidade. Não dependemos de APIs pagas ou do Langfuse Cloud. O core do Langfuse é MIT; componentes Enterprise (`ee/`) possuem licença própria e não são necessários para este projeto.
+> **Política de custos:** o runtime local pode usar Ollama; o workflow de extração de manutenção usa `gpt-6-luna` via API OpenAI por padrão, com custo estimado registrado no roadmap. Para executar essa extração com Ollama, configure `MAINTENANCE_MODEL` com um nome de modelo local. A observabilidade usa Langfuse self-hosted, sem dependência do Langfuse Cloud.
 
 ---
 
