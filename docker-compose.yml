@@ -3,7 +3,7 @@ name: edda-agents
 services:
   tool-runner:
     build:
-      context: ../backend/tool_runner
+      context: ./backend/tool_runner
     image: edda-agents-tool-runner
     command: ["sleep", "infinity"]
 
@@ -26,7 +26,7 @@ services:
 
   backend:
     build:
-      context: ..
+      context: .
       dockerfile: backend/Dockerfile
     restart: unless-stopped
     depends_on:
@@ -58,7 +58,7 @@ services:
 
   frontend:
     build:
-      context: ../frontend
+      context: ./frontend
       dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:

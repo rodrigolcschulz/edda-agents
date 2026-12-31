@@ -221,9 +221,8 @@ agentforge/
 │   │   ├── builder/        # canvas React Flow
 │   │   ├── chat/           # sandbox de teste
 │   │   └── dashboard/      # traces/custos
-├── infra/
-│   ├── docker-compose.yml  # postgres, langfuse, backend, frontend
-│   └── migrations/
+├── docker-compose.yml      # postgres, langfuse, backend, frontend
+├── migrations/             # schema changes
 └── docs/
     ├── architecture.md
     └── adr/                 # Architecture Decision Records
@@ -252,7 +251,7 @@ Se as variáveis `LANGFUSE_PUBLIC_KEY` e `LANGFUSE_SECRET_KEY` não estiverem pr
 
 O esqueleto executável em `backend/` inclui schema declarativo Pydantic, runtime com o fluxo `memory -> plan -> act -> reflect`, workflows multiagente lineares com artefatos e histórico pai/filho, regras de entrada e saída, registro controlado de tools, gateway MCP com allowlist, uma API FastAPI, um grafo LangGraph mínimo com adaptador para Ollama, suporte a RAG e memória de longo prazo.
 
-No frontend, agora há um builder visual em React com edição de prompt, toggles de nós, sandbox de execução e painel de trace em tempo real do runtime. Também foram incluídos testes do fluxo, bloqueio por regra, confirmação de tools sensíveis, isolamento de memória por usuário, execução do grafo com modelo local, instrumentação opcional para Langfuse, busca de documentos relevantes pelo contexto do usuário e expiração de fatos de memória por TTL. O PostgreSQL com pgvector está configurado em `infra/docker-compose.yml`.
+No frontend, agora há um builder visual em React com edição de prompt, toggles de nós, sandbox de execução e painel de trace em tempo real do runtime. Também foram incluídos testes do fluxo, bloqueio por regra, confirmação de tools sensíveis, isolamento de memória por usuário, execução do grafo com modelo local, instrumentação opcional para Langfuse, busca de documentos relevantes pelo contexto do usuário e expiração de fatos de memória por TTL. O PostgreSQL com pgvector está configurado em `docker-compose.yml`.
 
 Legenda do roadmap: `[x]` concluído, `[~]` parcialmente concluído, `[ ]` pendente.
 
@@ -260,7 +259,7 @@ Legenda do roadmap: `[x]` concluído, `[~]` parcialmente concluído, `[ ]` pende
 
 ```bash
 uv sync --extra dev
-docker compose -f infra/docker-compose.yml up -d
+docker compose up -d
 uv run uvicorn app.main:app --app-dir backend --reload
 ```
 
@@ -272,30 +271,37 @@ uv sync --extra dev --extra speech
 
 O modelo pode ser configurado com `WHISPER_MODEL`, `WHISPER_DEVICE` e `WHISPER_COMPUTE_TYPE`. Os padrões são `small`, `cpu` e `int8`. O modelo é carregado somente na primeira transcrição.
 
-Para habilitar o tracing, copie `.env.example` para `.env` e preencha as chaves do Langfuse. Sem as duas chaves, o cliente permanece desabilitado. O painel local do Langfuse fica em `http://localhost:3001`.
+Para habilitar o tracing, copie `.env.example` para `.env` e preencha as chaves do Langfuse. O Compose na raiz carrega esse `.env` automaticamente. Para usar o modelo `gpt-6-luna` do workflow de manutenção, configure também `OPEN_AI_API_KEY` ou `OPENAI_API_KEY`. Sem as duas chaves do Langfuse, o cliente permanece desabilitado. O painel local do Langfuse fica em `http://localhost:3001`.
 
 Para aplicar o schema inicial no Postgres da Edda Agents:
 
 ```powershell
-Get-Content infra/migrations/001_initial.sql | docker compose -f infra/docker-compose.yml exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
+Get-Content migrations\001_initial.sql | docker compose exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
 ```
 
 Para aplicar a migration de historico e observabilidade:
 
 ```powershell
-Get-Content infra/migrations/002_observability.sql | docker compose -f infra/docker-compose.yml exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
+Get-Content migrations\002_observability.sql | docker compose exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
 ```
 
 Para aplicar a migration de workflows:
 
 ```powershell
-Get-Content infra/migrations/003_workflows.sql | docker compose -f infra/docker-compose.yml exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
+Get-Content migrations\003_workflows.sql | docker compose exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
 ```
 
 Para aplicar a migration de definições persistidas de workflows:
 
 ```powershell
-Get-Content infra/migrations/004_workflows_definitions.sql | docker compose -f infra/docker-compose.yml exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
+Get-Content migrations\004_workflows_definitions.sql | docker compose exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
+```
+
+Para aplicar as migrations de artifacts e de moeda/custo dos runs:
+
+```powershell
+Get-Content migrations\005_artifacts.sql | docker compose exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
+Get-Content migrations\006_run_cost_currency.sql | docker compose exec -T postgres psql -U edda_agents -d edda_agents -v ON_ERROR_STOP=1
 ```
 
 Endpoints principais de workflows:
@@ -327,10 +333,10 @@ uv run pytest -q
 Para subir o ambiente completo containerizado, incluindo backend e frontend:
 
 ```bash
-docker compose -f infra/docker-compose.yml up --build -d
+docker compose up --build -d
 ```
 
-O projeto Docker usa o nome `agent-forge`, então os containers aparecem como `agent-forge-backend-1`, `agent-forge-frontend-1` e assim por diante. URLs locais: frontend em `http://localhost:5173`, API em `http://localhost:8000` e Langfuse em `http://localhost:3001`.
+O projeto Docker usa o nome `edda-agents`, então os containers aparecem como `edda-agents-backend-1`, `edda-agents-frontend-1` e assim por diante. URLs locais: frontend em `http://localhost:5173`, API em `http://localhost:8000` e Langfuse em `http://localhost:3001`.
 
 O storage de objetos local usa `rclone serve s3` (experimental); os dados ficam no volume `rclone_s3_data`.
 
