@@ -984,6 +984,19 @@ def list_agent_catalog() -> list[AgentCatalogSummary]:
 app.get("/v1/agents/catalog", response_model=list[AgentCatalogSummary])(list_agent_catalog)
 
 
+def get_overview() -> dict[str, int | None]:
+    if draft_store is None or workflow_store is None or run_store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Overview stores are not initialized.")
+    return {
+        "agents_count": len(list_drafts()),
+        "workflows_count": len(list_workflows()),
+        "runs_count": run_store.count_runs(),
+    }
+
+
+app.get("/v1/overview")(get_overview)
+
+
 def get_draft(agent_id: str) -> DraftResponse:
     if draft_store is None:
         raise RuntimeError("Draft store is not initialized.")

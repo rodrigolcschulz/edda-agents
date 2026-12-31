@@ -176,6 +176,13 @@ class RunStore:
             )
             return self._rows_as_dicts(cursor)
 
+    def count_runs(self) -> int | None:
+        if not self._connection:
+            return None
+        with self._connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM runs")
+            return int(cursor.fetchone()[0])
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         if not self._connection:
             return None

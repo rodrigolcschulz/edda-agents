@@ -8,6 +8,7 @@ import {
   Clock3,
   Database,
   GitBranch,
+  LayoutDashboard,
   Layers3,
   LoaderCircle,
   MessageSquareText,
@@ -193,8 +194,9 @@ type BuilderNode = {
   enabled: boolean;
 };
 
-type WorkspaceSection = "builder" | "workflow" | "definition" | "memory" | "trace" | "agents";
+type WorkspaceSection = "home" | "builder" | "workflow" | "definition" | "memory" | "trace" | "agents";
 type AgentSummary = { id: string; name: string; version?: number; managed?: boolean };
+type OverviewStats = { agents_count: number; workflows_count: number; runs_count: number | null };
 type WorkflowDraftNode = {
   id: string;
   kind?: "agent" | "tool";
@@ -267,7 +269,11 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [nodes, setNodes] = useState<BuilderNode[]>(defaultNodes);
-  const [activeSection, setActiveSection] = useState<WorkspaceSection>("builder");
+  const [activeSection, setActiveSection] = useState<WorkspaceSection>("home");
+  const [overviewStats, setOverviewStats] = useState<OverviewStats | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState("");
+  const [overviewRefreshKey, setOverviewRefreshKey] = useState(0);
   const [draftVersion, setDraftVersion] = useState<number | null>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [selectedAgentId, setSelectedAgentId] = useState(defaultAgent.id);
@@ -326,7 +332,7 @@ export default function App() {
         setAgents(savedAgents);
         const firstAgent = savedAgents.find((agent) => !agent.managed && agent.id === defaultAgent.id)
           ?? savedAgents.find((agent) => !agent.managed);
-        if (firstAgent) loadAgent(firstAgent.id);
+        if (firstAgent) loadAgent(firstAgent.id, false);
       })
       .catch(() => undefined);
   }, []);
@@ -344,6 +350,28 @@ export default function App() {
       .then(setTools)
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (activeSection !== "home") return;
+    let cancelled = false;
+    setOverviewLoading(true);
+    setOverviewError("");
+    fetch(`${API_URL}/v1/overview`)
+      .then(async (result) => {
+        if (!result.ok) throw new Error(`Não foi possível carregar o resumo (HTTP ${result.status}).`);
+        return await result.json() as OverviewStats;
+      })
+      .then((stats) => {
+        if (!cancelled) setOverviewStats(stats);
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) setOverviewError(requestError instanceof Error ? requestError.message : "Não foi possível carregar o resumo.");
+      })
+      .finally(() => {
+        if (!cancelled) setOverviewLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activeSection, overviewRefreshKey]);
 
   useEffect(() => {
     if (activeSection !== "trace") return;
@@ -397,7 +425,7 @@ export default function App() {
     return () => { cancelled = true; };
   }, [activeSection, selectedRunId]);
 
-  async function loadAgent(agentId: string) {
+  async function loadAgent(agentId: string, navigate = true) {
     if (agents.find((agent) => agent.id === agentId)?.managed) return;
     const result = await fetch(`${API_URL}/v1/agents/drafts/${agentId}`);
     if (!result.ok) return;
@@ -410,7 +438,7 @@ export default function App() {
     setDraftVersion(draft.version);
     setResponse(null);
     setSaveState("idle");
-    setActiveSection("builder");
+    if (navigate) setActiveSection("builder");
   }
 
   async function deleteAgent(agent: AgentSummary) {
@@ -801,21 +829,26 @@ export default function App() {
         <div className="topbar-meta">
           <span className="status-dot" /> Runtime online
           <span className="divider" />
-          <span>{activeSection === "workflow" ? "Workflow runtime" : "Builder / Sandbox"}</span>
+          <span>{activeSection === "home" ? "Overview" : activeSection === "workflow" ? "Workflow runtime" : "Builder / Sandbox"}</span>
         </div>
       </header>
 
-      <section className="workspace">
+      <section className={`workspace ${activeSection === "home" ? "workspace--home" : ""}`}>
         <aside className="sidebar">
-          <div className="eyebrow">{activeSection === "workflow" ? "Workflow workspace" : "Agent workspace"}</div>
-          <h1>{activeSection === "workflow" ? workflowName : agentName}</h1>
+          <div className="eyebrow">
+            {activeSection === "workflow" ? "Workflow workspace" : activeSection === "home" ? "Overview" : "Agent workspace"}
+          </div>
+          {activeSection === "workflow" && <h1>{workflowName}</h1>}
           <p className="muted">
             {activeSection === "workflow"
               ? "Execute and inspect the selected workflow."
+              : activeSection === "home"
+                ? "Resumo dos agentes, workflows e execuções da plataforma."
               : "Visual builder and local sandbox for prototyping a multi-step LLM agent before publishing."}
           </p>
 
           <nav className="nav-list" aria-label="Agent sections">
+            <button className={`nav-item ${activeSection === "home" ? "active" : ""}`} onClick={() => setActiveSection("home")}><LayoutDashboard size={16} /> Home</button>
             <button className={`nav-item ${activeSection === "agents" ? "active" : ""}`} onClick={() => setActiveSection("agents")}><Bot size={16} /> Agents</button>
             <button className={`nav-item ${activeSection === "builder" ? "active" : ""}`} onClick={() => setActiveSection("builder")}><Activity size={16} /> Builder canvas</button>
             <button className={`nav-item ${activeSection === "workflow" ? "active" : ""}`} onClick={() => setActiveSection("workflow")}><Workflow size={16} /> Workflows</button>
@@ -831,6 +864,55 @@ export default function App() {
         </aside>
 
         <section className="main-panel main-panel--builder">
+          {activeSection === "home" && (
+            <div className="home-page">
+              <div className="panel-heading">
+                <div>
+                  <div className="eyebrow">Overview</div>
+                  <h2>Home</h2>
+                </div>
+                <button
+                  type="button"
+                  className="run-refresh"
+                  onClick={() => setOverviewRefreshKey((current) => current + 1)}
+                  disabled={overviewLoading}
+                >
+                  {overviewLoading ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
+                  Atualizar
+                </button>
+              </div>
+              <p className="home-intro">Acompanhe os recursos cadastrados e a atividade recente do Agent Forge.</p>
+              {overviewError && <div className="error-message"><CircleAlert size={16} /> {overviewError}</div>}
+              <div className="home-cards">
+                <button type="button" className="home-card" onClick={() => setActiveSection("agents")}>
+                  <span className="home-card__icon"><Bot size={19} /></span>
+                  <span className="home-card__label">Agentes cadastrados</span>
+                  <strong>{overviewStats ? overviewStats.agents_count : overviewLoading ? "…" : "—"}</strong>
+                  <small>Agentes próprios salvos</small>
+                </button>
+                <button type="button" className="home-card" onClick={() => setActiveSection("workflow")}>
+                  <span className="home-card__icon"><Workflow size={19} /></span>
+                  <span className="home-card__label">Workflows</span>
+                  <strong>{overviewStats ? overviewStats.workflows_count : overviewLoading ? "…" : "—"}</strong>
+                  <small>Inclui workflows gerenciados</small>
+                </button>
+                <button type="button" className="home-card" onClick={() => setActiveSection("trace")}>
+                  <span className="home-card__icon"><GitBranch size={19} /></span>
+                  <span className="home-card__label">Runs</span>
+                  <strong>
+                    {overviewStats?.runs_count === null
+                      ? "N/D"
+                      : overviewStats
+                        ? overviewStats.runs_count
+                        : overviewLoading
+                          ? "…"
+                          : "—"}
+                  </strong>
+                  <small>{overviewStats?.runs_count === null ? "Configure o banco para persistir runs" : "Execuções persistidas"}</small>
+                </button>
+              </div>
+            </div>
+          )}
           {activeSection === "builder" && <>
             <div className="panel-heading">
               <div>
@@ -1314,7 +1396,7 @@ export default function App() {
           )}
         </section>
 
-        <aside className="inspector">
+        {activeSection !== "home" && <aside className="inspector">
           {activeSection === "workflow" ? (
             <div className="workflow-inspector">
               <div className="inspector-heading">
@@ -1426,7 +1508,7 @@ export default function App() {
           )}
           </>
           )}
-        </aside>
+        </aside>}
       </section>
 
     </main>

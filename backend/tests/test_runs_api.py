@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import main
+from app.observability.runs import RunStore
 
 
 class FakeRunStore:
@@ -18,6 +19,34 @@ class FakeRunStore:
 
     def get_run(self, run_id: str) -> dict[str, object] | None:
         return self.detail
+
+    def count_runs(self) -> int:
+        return 7
+
+
+class FakeDraftStore:
+    def list(self) -> list[tuple[str, str, int]]:
+        return [("agent-1", "Agent 1", 1)]
+
+
+class FakeWorkflowStore:
+    def list(self) -> list[tuple[str, str, int]]:
+        return [("workflow-1", "Workflow 1", 1)]
+
+
+def test_overview_returns_agent_workflow_and_run_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main, "draft_store", FakeDraftStore())
+    monkeypatch.setattr(main, "workflow_store", FakeWorkflowStore())
+    monkeypatch.setattr(main, "run_store", FakeRunStore())
+
+    response = TestClient(main.app).get("/v1/overview")
+
+    assert response.status_code == 200
+    assert response.json() == {"agents_count": 1, "workflows_count": 1, "runs_count": 7}
+
+
+def test_run_count_is_unavailable_without_database() -> None:
+    assert RunStore().count_runs() is None
 
 
 def test_list_runs_passes_validated_filters_to_store(monkeypatch: pytest.MonkeyPatch) -> None:
