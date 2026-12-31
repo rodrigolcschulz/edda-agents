@@ -1,14 +1,18 @@
-# Roadmap: workflow de extração de manutenção automotiva
+# edda-agents — roadmap do workflow de extração de manutenção
 
 ## Objetivo
 
 Receber relatos em texto, áudio, imagem ou PDF e retornar os serviços de
 manutenção identificados em um formato estruturado, com evidências da fonte e
-sem inventar dados ausentes. Neste caso de uso, o usuário submete o documento
-para registrar a manutenção; a confirmação humana define se os itens extraídos
-serão gravados como serviços realizados. O agente extrai os dados, não decide
-se o serviço aconteceu. O primeiro caso de referência está em
-`data/16_12_26_ar.md`.
+sem inventar dados ausentes. O edda-agents extrai e valida dados; não decide se
+um serviço foi realizado e não cadastra veículos nem grava histórico de
+manutenção. O app consumidor `car-maintenance` é responsável por revisar a
+extração, associá-la aos seus veículos e decidir o que persistir no histórico.
+O primeiro caso de referência está em `data/16_12_26_ar.md`.
+
+Este roadmap cobre somente o repositório edda-agents. A integração com o app de
+histórico usa a API versionada descrita abaixo; mudanças de interface,
+persistência de veículos e registros pertencem ao repositório `car-maintenance`.
 
 Este documento descreve um **workflow de domínio e caso de referência**, não
 uma capacidade exclusiva que deva ser incorporada ao núcleo da plataforma. A
@@ -23,11 +27,13 @@ em workflows próprios.
 | Plataforma | Validar e armazenar artifacts, expor capacidades reutilizáveis, executar workflows versionados e persistir runs, artifacts e traces. |
 | Processadores multimodais | Executar capacidades focadas, como speech-to-text, OCR ou análise visual, e produzir saídas tipadas com referência à origem. Não definem regras de negócio. |
 | Workflow de manutenção | Compor processadores e extração estruturada para identificar serviços, aplicar o contrato de manutenção e sinalizar incertezas. |
-| App/cliente | Enviar texto ou artifacts, apresentar os itens extraídos, coletar a confirmação do usuário de que foram realizados e permitir correções antes de gravar o histórico. |
+| App consumidor (`car-maintenance`) | Enviar texto ou artifacts, apresentar e corrigir a extração, decidir com o usuário se os itens devem ser registrados, associar os dados ao veículo do próprio app e persistir o histórico. |
 
 Workflows recebem referências seguras de artifacts, não caminhos locais fornecidos
 por clientes. O schema de manutenção é o contrato deste workflow e de seus
-consumidores; não deve ser imposto a outros domínios.
+consumidores; não deve ser imposto a outros domínios. O campo `vehicle` da
+extração contém somente dados identificados na fonte (por exemplo, modelo, ano
+e placa); não é um cadastro, ID canônico ou vínculo com um veículo do app.
 
 ## Direção arquitetural: separar capacidade de domínio
 
@@ -43,9 +49,9 @@ O desenho-alvo tem quatro camadas:
    instruções, schema de saída e política de evidências. A tarefa é reutilizável;
    o schema e as regras de validação continuam sendo específicos do domínio.
 4. **Workflow de domínio:** declarar a sequência de processamento, extração,
-   validação, confirmação humana e saída. Manutenção automotiva é uma definição
-   versionada desse tipo. A confirmação é uma decisão do usuário, não uma
-   inferência do modelo.
+   validação e saída. Manutenção automotiva é uma definição versionada desse
+   tipo. A revisão e a decisão de registrar o resultado pertencem ao app
+   consumidor, não ao modelo nem a este workflow.
 
 Não se deve forçar todas as modalidades a virar texto simples quando isso
 descarta informação útil. Também não se deve criar um schema universal de negócio:
@@ -75,9 +81,9 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
 - `POST /v1/workflows/run` executa apenas um caminho linear com nós `agent` e
   `tool`. Os contratos JSON Schema são validados no input do workflow e dos
   nós, e no output dos nós; referências estáticas a `input` ou a nós anteriores
-  são verificadas antes da execução. Ainda não há pausa e retomada de runs para
-  coletar confirmação humana; o endpoint de extração atual é síncrono e não
-  oferece um estado de espera por resposta.
+  são verificadas antes da execução. O endpoint de extração é síncrono e
+  retorna a extração concluída; pausa/retomada para interação humana não faz
+  parte da integração com `car-maintenance`.
 
 ### Plano de desacoplamento
 
@@ -103,16 +109,9 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
      antes de chamar cada etapa.
    - [x] Preservar schemas carregados ao salvar workflows pelo frontend, mesmo
      sem uma interface para editá-los.
-   - [ ] Adicionar uma etapa reutilizável de entrada humana, configurável na
-     definição do workflow, que pause o run, persista a pergunta e retome o
-     mesmo run com uma resposta validada pelo schema.
-   - [ ] Persistir checkpoints e expor operações para consultar runs aguardando
-     resposta e retomá-los, sem perder artifacts, traces ou proveniência.
-   - [ ] Permitir que o builder configure a pergunta, as opções e o
-     encaminhamento de cada resposta; por exemplo, "Estes serviços foram
-     realizados?".
-   - [ ] Implementar branching/condições apenas conforme necessários para
-     encaminhar a resposta humana sem executar etapas indevidas.
+   - Pausa/retomada para entrada humana pode ser avaliada como capacidade
+     genérica da plataforma em um roadmap separado; não é requisito para este
+     workflow nem para a integração com `car-maintenance`.
 4. **Migrar manutenção sem quebrar consumidores**
    - [x] Expressar o fluxo como a definição versionada
      `maintenance-service-extractor`, persistida no `WorkflowDefinitionStore` e
@@ -124,14 +123,9 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
      com contrato de resposta `1.0`.
    - [x] Preservar evidências, ausência de inferências, erros explícitos,
      vínculo de artifacts, traces, timeout e limite de resposta.
-   - [ ] Extrair PDFs com texto nativo e PDFs digitalizados, preservando a
+   - [x] Extrair PDFs com texto nativo e PDFs digitalizados, preservando a
      referência ao artifact e a página de cada evidência; validar formato,
      tamanho e conteúdo no upload.
-   - [ ] Após a extração, pausar o workflow para perguntar se os itens
-     apresentados foram realizados. Um "sim" confirma os itens extraídos como
-     serviços realizados; um "não" não os grava como manutenção concluída.
-   - [ ] Manter a resposta do usuário separada dos fatos extraídos e do output
-     do modelo; registrar a decisão e sua proveniência no run.
 5. **Verificar reutilização e operação**
    - [ ] Demonstrar um segundo workflow de domínio, ainda que pequeno, usando
      os mesmos processadores e runtime sem importar modelos de manutenção.
@@ -143,7 +137,8 @@ reutiliza-se a capacidade de extração estruturada, não o contrato de manuten�
 **Concluído quando:** o fluxo de manutenção for executado pelo runtime geral;
 um segundo domínio conseguir reutilizar os processadores sem depender do
 contrato ou código de manutenção; e os consumidores existentes continuarem
-recebendo o contrato versionado esperado.
+recebendo o contrato versionado esperado. O edda-agents continua sem
+responsabilidade por cadastros ou registros de domínio dos consumidores.
 
 Os contratos iniciais estão em `backend/app/models/processing.py`. Eles definem
 referências de artifacts e entradas sem transportar bytes ou caminhos locais;
@@ -219,9 +214,8 @@ workflow também são persistidos e ligados ao run.
 - [x] Rota de texto: enviar o texto diretamente à extração.
 - [x] Incluir evidência por serviço, valores somente quando explícitos e sinalização de revisão para ambiguidades.
 - [x] Tratar erros de modalidade e saídas inválidas explicitamente.
-- [ ] Após extrair e validar, pausar o run e perguntar ao usuário se os serviços listados foram realizados; aceitar resposta estruturada e retomar o run.
 
-**Concluído quando:** texto, áudio, imagem e PDF produzem o contrato P0; a confirmação humana é persistida como decisão do usuário, separada dos dados extraídos; e ambiguidades de conteúdo não viram fatos inventados.
+**Concluído quando:** texto, áudio, imagem e PDF produzem o contrato P0, e ambiguidades de conteúdo não viram fatos inventados. Revisão humana e decisão de registro são responsabilidade do app consumidor.
 
 ### P3 — Integração de execução (backend)
 
@@ -229,32 +223,33 @@ workflow também são persistidos e ligados ao run.
 - [x] Expor o resultado estruturado por uma API de domínio, com contrato versionado e adequado para consumo por sistemas externos de histórico de veículos.
 - [x] Associar artifacts de entrada/saída, status, erros e traces ao run.
 - [x] Definir timeout e tamanho máximo de resposta para execução síncrona.
-- [x] Documentar autenticação e formato de requisição/resposta para clientes externos; retornar identificador do run e resultado validado, com erros explícitos.
+- [x] Documentar formato de requisição/resposta e limites de autenticação para clientes; retornar identificador do run e resultado validado, com erros explícitos.
 - [x] Evitar duplicar no backend a lógica de negócio que pertence ao grafo.
-- [ ] Expor estado de run aguardando confirmação e operação autenticada para retomar o mesmo run com a resposta do usuário.
-- [ ] Atualizar a API versionada para distinguir execução em andamento/aguardando confirmação de execução concluída; só retornar os serviços como realizados após resposta afirmativa, para que o consumidor os persista no histórico.
-- [ ] Validar e persistir a lista corrigida pelo usuário junto com a decisão, mantendo a extração original do modelo para proveniência.
-- [ ] Tornar a retomada idempotente para que reenvios não dupliquem serviços ou decisões.
 
-**Concluído quando:** um cliente consegue iniciar a extração, receber o resultado para confirmação, retomar o run e obter uma decisão rastreável; após resposta afirmativa, os serviços ficam disponíveis para gravação como realizados. Falhas e timeouts continuam explícitos.
+**Concluído quando:** um cliente consegue solicitar uma extração e receber o resultado validado ou um erro explícito, com IDs para rastreabilidade. A resposta descreve dados extraídos; não confirma serviços realizados nem grava dados no app consumidor.
 
-### P4 — Interface (app)
+### P4 — Consumo pelo app de histórico (fora do escopo deste repositório)
 
-- [x] Suportar entrada textual e upload de Markdown, áudio, imagem e PDF.
-- [ ] Mostrar estado de processamento, resultado estruturado, evidências e estado aguardando confirmação.
-- [ ] Perguntar se os serviços apresentados foram realizados; um "sim" confirma todos os itens exibidos para registro como manutenção concluída.
-- [ ] Permitir corrigir ou remover itens extraídos antes da confirmação; não exigir NF nem valor para registrar os serviços.
-- [ ] Preservar a entrada original associada ao resultado.
+O app `car-maintenance` consome a API síncrona e é dono da experiência de
+revisão e dos dados de domínio. No `car-maintenance` devem ficar a edição da
+extração, a decisão do usuário, a associação com um veículo cadastrado e a
+criação/listagem de registros de manutenção. Essas tarefas não são pendências
+de implementação do edda-agents. O contrato atual já permite ao consumidor
+preservar a resposta e sua proveniência (`run_id`, `trace_id` e artifact de
+entrada, quando disponível).
 
-**Concluído quando:** um usuário consegue enviar texto, áudio, imagem ou PDF, confirmar os serviços realizados e corrigir os dados extraídos sem inspecionar logs.
+**Integração concluída quando:** o app consegue chamar a API e consumir a
+extração versionada. A interface e a persistência do histórico são verificadas
+no próprio repositório consumidor.
 
 ## API de extração (P3)
 
 `POST /v1/maintenance/extractions` executa o workflow de manutenção de forma
 síncrona. A versão do contrato retornado é `1.0`; mudanças incompatíveis devem
-usar uma nova versão da API/contrato. A operação atual não pausa para uma
-resposta humana; o fluxo alvo requer uma evolução versionada da API para
-retornar runs aguardando confirmação e retomá-los depois.
+usar uma nova versão da API/contrato. A operação retorna a extração concluída;
+não coleta decisões humanas, não pausa/retoma runs para confirmação e não
+registra serviços nem veículos. O consumidor apresenta o resultado ao usuário
+e decide como persisti-lo no seu domínio.
 
 Envie exatamente uma das entradas abaixo:
 
@@ -333,8 +328,8 @@ ou na aplicação.
 
 - [ ] Criar dataset de avaliação anonimizado com texto, transcrições, imagens e PDFs representativos.
 - [ ] Medir identificação dos serviços, valores/moeda, data e dados do veículo, evidências por página e alucinações.
-- [ ] Adicionar testes de integração sem chamadas reais a modelos pagos, incluindo pausa, retomada, correção humana e idempotência.
-- [ ] Avaliar execução assíncrona, retries, autenticação, retenção e isolamento por usuário antes de produção.
+- [ ] Adicionar testes de integração sem chamadas reais a modelos pagos para modalidades, contrato, erros e rastreabilidade da extração.
+- [ ] Avaliar execução assíncrona, retries, autenticação do serviço e retenção de artifacts antes de produção. Autenticação de usuários e isolamento dos registros de domínio pertencem ao app consumidor.
 
 **Concluído quando:** mudanças no prompt/modelo podem ser comparadas contra uma baseline e falhas operacionais são observáveis.
 
@@ -408,15 +403,17 @@ distintos. O custo informado é R$ 650 no total; o relato não informa valores
 individuais. Também informa manutenção de um HB20x 2017, placa QAG72C2, em
 16/12/26; esses dados devem ser preservados no resultado estruturado.
 
-## Integração futura com app de histórico de veículos
+## Integração com o app de histórico (`car-maintenance`)
 
-O backend de agentes será responsável por receber a entrada, executar o
-workflow, validar a extração e disponibilizar o resultado pela API. Um app em
-outro repositório poderá consumir esse contrato para gravar e exibir o histórico
-dos veículos; não deve depender de importação direta de código deste repositório.
-O app externo será responsável pela persistência do histórico e por eventuais
-correções confirmadas pelo usuário. A API deve distinguir dados extraídos de
-dados revisados e não tratar campos ausentes ou incertos como fatos.
+O edda-agents recebe a entrada, executa o workflow, valida a extração e devolve
+o resultado pela API. O app `car-maintenance` consome o contrato sem importar
+código deste repositório e é dono da revisão, das decisões do usuário, do
+cadastro/vínculo de veículos e da persistência do histórico.
+
+O campo `vehicle` é apenas a identificação textual extraída da fonte. Resolver
+essa identificação para um veículo cadastrado, criar veículos e gravar serviços
+como manutenção realizada não fazem parte deste repositório. A API retorna
+extração, não uma decisão de que os serviços foram realizados.
 
 ### Fluxo de integração atualmente disponível
 
@@ -431,30 +428,11 @@ dados revisados e não tratar campos ausentes ou incertos como fatos.
    1 MiB; PDF aceita até 25 MiB e 50 páginas. Uploads requerem object storage
    configurado. Páginas digitalizadas em PDF usam o modelo de visão configurado
    em `MAINTENANCE_VISION_MODEL`.
-3. Consumir a resposta concluída e validar `contract_version`. Hoje a API
-   retorna a extração sem perguntar se os serviços foram realizados; o
-   consumidor pode apresentar os itens e coletar essa confirmação, mas ela não
-   pausa nem retoma o workflow da plataforma.
-
-### Fluxo alvo: confirmação no workflow
-
-1. Receber o documento original como artifact, incluindo PDF, e extrair os
-   serviços, evidências e valores explícitos.
-2. Pausar o run e apresentar ao usuário os itens extraídos com a pergunta
-   configurada no workflow: "Estes serviços foram realizados?" O usuário deve
-   poder corrigir ou remover itens antes de responder.
-3. Um "sim" confirma que os itens apresentados foram realizados e permite
-   registrá-los como manutenção concluída. Um "não" não cria um registro de
-   serviço concluído. Essa resposta é uma declaração do usuário; o agente não
-   verifica se o serviço aconteceu.
-4. Persistir a decisão humana separada da extração, ligada ao run, ao usuário
-   e ao artifact original. Nota fiscal e valor são opcionais: ausência de valor
-   não impede o registro dos serviços.
-
-O fluxo exige suporte da plataforma para pausar e retomar um workflow, uma API
-para consultar/retomar o run e uma UI para coletar a resposta. A extração
-continua sendo um resultado distinto da decisão de registrar os itens como
-realizados.
+3. Consumir a resposta concluída e validar `contract_version`. A API retorna
+   somente dados extraídos. No `car-maintenance`, o usuário pode revisar e
+   corrigir esses dados, associá-los a um veículo do app e decidir se cria um
+   registro no histórico. Esse fluxo não exige pausa ou retomada do run no
+   edda-agents.
 
 Em ambas as rotas de extração, o request deve conter exatamente um entre
 `text` e `artifact_id`. `language` é opcional e serve de indicação para
@@ -483,22 +461,22 @@ listas vazias. Valores monetários usam `Decimal` no backend e são serializados
 como strings decimais JSON, por exemplo `"650.00"`, não como números JSON.
 `evidence` é texto literal da fonte processada para cada serviço. Em PDFs,
 `evidence_page` identifica a página em que a citação foi encontrada. A resposta
-ainda não contém a decisão humana sobre registrar os serviços como realizados.
-`confidence` não é garantia de correção. A extração não cria ID do veículo,
-odômetro, oficina, usuário, registro de manutenção, decisão humana ou
-deduplicação. Não converter valores ausentes em zero. No fluxo alvo, a decisão
-de registrar os itens como realizados será coletada e persistida separadamente
-do resultado de extração.
+não contém decisão humana sobre a realização dos serviços. `confidence` não é
+garantia de correção. `vehicle` contém dados identificados na fonte, não um ID
+canônico. A extração não cria veículo, odômetro, oficina, usuário, registro de
+manutenção, decisão humana ou deduplicação. Não converter valores ausentes em
+zero.
 
-O app deve persistir seus próprios identificadores e vínculo entre a resposta,
-`run_id`/`trace_id`, artifact original quando houver, veículo e usuário.
-Requisições síncronas não oferecem chave de idempotência, endpoint público para
-consultar/repetir um run, callback assíncrono ou retries gerenciados. O app
-precisa definir como lidar com timeout/reenvio e evitar duplicar registros. A
-API atual não implementa autenticação nem isolamento por usuário; não a exponha
-diretamente à internet ou a clientes finais. Antes de operação multiusuário ou
-produção, adicionar autenticação/autorização, isolamento, política de retenção
-e proteção operacional no gateway ou na aplicação.
+O app consumidor deve preservar seus identificadores e a proveniência da
+resposta (`run_id`, `trace_id` e artifact original quando houver), além de
+implementar associação com veículo e evitar duplicações dos registros do seu
+domínio. Requisições síncronas não oferecem chave de idempotência, endpoint
+público para consultar/repetir um run, callback assíncrono ou retries
+gerenciados; o consumidor define como lidar com timeout e reenvio. A API do
+edda-agents não implementa autenticação e deve ficar restrita a uma rede
+confiável; autenticação do serviço e proteção operacional precisam ser
+resolvidas antes de expô-la em produção. Login e autorização dos usuários do
+histórico pertencem ao app consumidor.
 
 ## Estado atual relevante
 
@@ -510,5 +488,6 @@ e proteção operacional no gateway ou na aplicação.
 - PDFs usam texto nativo por página quando disponível e o modelo de visão para páginas sem texto; cada serviço extraído inclui `evidence_page`, derivado da página que contém sua evidência literal.
 - Evidências textuais, valores, data e dados do veículo são verificados contra o texto direto, a transcrição ou o texto lido da imagem/PDF; ambiguidades devem ser sinalizadas para revisão.
 - `ArtifactStore` persiste uploads em object storage e metadados no Postgres; o runtime lê por ID e, quando configurado, persiste e vincula artifacts intermediários e de saída ao run.
-- `POST /v1/workflows/run` executa workflows lineares e recebe input JSON; o runtime não pausa para input humano. O app atual oferece upload de Markdown, áudio, imagem e PDF, mas ainda não implementa confirmação humana persistida.
+- `POST /v1/workflows/run` executa workflows lineares e recebe input JSON; o runtime não pausa para input humano. Essa capacidade não é necessária para o consumidor revisar e persistir a extração.
 - A API de manutenção continua sendo a fachada de domínio; seu fluxo interno agora é executado pelo runtime geral, sem mover regras de extração para a UI.
+- O repositório `car-maintenance` é responsável por revisão, correções, decisão de registro, associação a veículos cadastrados e histórico. Nenhuma dessas gravações é feita pelo edda-agents.
