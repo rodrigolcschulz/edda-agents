@@ -73,3 +73,7 @@ class MaintenanceExtractionError(BaseModel):
     message: str
     run_id: UUID
     trace_id: UUID
+    failed_node: str | None = None
+    provider: str | None = None
+    model_name: str | None = None
+    timeout_seconds: float | None = None

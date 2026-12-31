@@ -16,7 +16,7 @@ from app.agents.store import AgentDraftStore
 from app.graph.hello import ModelResponse
 from app.models.agent import AgentDefinition
 from app.models.maintenance import MaintenanceExtractionRequest
-from app.models.workflow import Artifact, WorkflowDefinition, WorkflowRun
+from app.models.workflow import Artifact, WorkflowDefinition, WorkflowExecutionRequest, WorkflowRun
 from app.workflows.maintenance import (
     MAINTENANCE_WORKFLOW_ID,
     build_maintenance_workflow,
@@ -320,10 +320,12 @@ def test_extraction_api_persists_failed_model_output_and_returns_run_ids(
 def test_extraction_api_times_out_and_records_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     runs = FakeRunStore()
     _configure(monkeypatch, runs)
-    monkeypatch.setattr(main, "_MAINTENANCE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(main, "_maintenance_model", main.OllamaModel("qwen3:14b"))
+    monkeypatch.setattr(main, "_MAINTENANCE_TIMEOUT_SECONDS", 0.05)
 
-    def slow_invoke(*_args: Any) -> None:
-        time.sleep(0.05)
+    def slow_invoke(_workflow: Any, workflow_run: WorkflowRun, _metadata: Any) -> None:
+        workflow_run.current_node = "extract-maintenance"
+        time.sleep(0.1)
 
     monkeypatch.setattr(main, "_invoke_maintenance_workflow", slow_invoke)
 
@@ -333,7 +335,43 @@ def test_extraction_api_times_out_and_records_failure(monkeypatch: pytest.Monkey
 
     assert error.value.status_code == 504
     assert error.value.detail["code"] == "extraction_timeout"
+    assert error.value.detail["message"] == (
+        "Workflow execution exceeded its 0.05s timeout while node 'extract-maintenance' was running."
+    )
+    assert error.value.detail["failed_node"] == "extract-maintenance"
+    assert error.value.detail["provider"] == "ollama"
+    assert error.value.detail["model_name"] == "qwen3:14b"
+    assert error.value.detail["timeout_seconds"] == 0.05
     assert runs.failed[0].id == error.value.detail["run_id"]
+
+
+def test_managed_workflow_timeout_returns_trace_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = FakeRunStore()
+    _configure(monkeypatch, runs)
+    monkeypatch.setattr(main, "_maintenance_model", main.OllamaModel("qwen3:14b"))
+    monkeypatch.setattr(main, "_MAINTENANCE_TIMEOUT_SECONDS", 0.05)
+    assert main.workflow_store is not None
+    ensure_maintenance_workflow(main.workflow_store, "qwen3:14b")
+
+    def slow_invoke(_workflow: Any, workflow_run: WorkflowRun, _metadata: Any) -> None:
+        workflow_run.current_node = "extract-maintenance"
+        time.sleep(0.1)
+
+    monkeypatch.setattr(main, "_invoke_maintenance_workflow", slow_invoke)
+    request = WorkflowExecutionRequest(
+        workflow=build_maintenance_workflow(),
+        input={"text": _SOURCE},
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.run_workflow(request))
+
+    assert error.value.status_code == 504
+    assert error.value.detail["failed_node"] == "extract-maintenance"
+    assert error.value.detail["provider"] == "ollama"
+    assert error.value.detail["model_name"] == "qwen3:14b"
+    assert error.value.detail["run_id"] == runs.failed[0].id
+    assert error.value.detail["trace_id"]
 
 
 def test_extraction_api_rejects_response_over_configured_byte_limit(

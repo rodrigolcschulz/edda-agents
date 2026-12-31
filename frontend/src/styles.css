@@ -249,6 +249,7 @@ button { cursor: pointer; }
 .workflow-artifact .answer-content { margin-top: 13px; max-height: 400px; overflow: auto; }
 .workflow-empty { margin-top: 18px; }
 .workflow-identifiers { margin-top: 24px; }
+.workflow-failure { padding: 10px; border: 1px solid rgba(206, 96, 96, 0.4); border-radius: 9px; background: rgba(125, 46, 46, 0.12); }
 
 @media (max-width: 1100px) {
   .workspace { grid-template-columns: 220px minmax(0, 1fr); }

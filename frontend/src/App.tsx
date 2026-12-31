@@ -77,6 +77,17 @@ type WorkflowRunResponse = {
   };
   output: WorkflowArtifact;
 };
+type WorkflowFailure = {
+  status: number | "Network error";
+  message: string;
+  code?: string;
+  run_id?: string;
+  trace_id?: string;
+  failed_node?: string;
+  provider?: string;
+  model_name?: string;
+  timeout_seconds?: number;
+};
 type WorkflowSummary = { id: string; name: string; version: number; managed?: boolean };
 type ToolDescriptor = {
   name: string;
@@ -143,6 +154,10 @@ function formatDuration(durationMs: number): string {
   return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 const defaultNodes: BuilderNode[] = [
   { id: "prompt", title: "System prompt", kind: "prompt", description: "Define the agent persona and safety posture.", enabled: true },
   { id: "tool", title: "Tool calling", kind: "tool", description: "Enables the sandboxed tool router.", enabled: true },
@@ -190,6 +205,7 @@ export default function App() {
   const [workflowInputSchema, setWorkflowInputSchema] = useState("");
   const [workflowNodes, setWorkflowNodes] = useState<WorkflowDraftNode[]>([]);
   const [workflowResponse, setWorkflowResponse] = useState<WorkflowRunResponse | null>(null);
+  const [workflowFailure, setWorkflowFailure] = useState<WorkflowFailure | null>(null);
   const [workflowLoading, setWorkflowLoading] = useState(false);
   const [workflowError, setWorkflowError] = useState("");
   const [audioFile, setAudioFile] = useState<File | null>(null);
@@ -409,6 +425,13 @@ export default function App() {
     };
   }
 
+  function workflowNodeName(node: WorkflowDraftNode): string {
+    if (node.kind === "tool") {
+      return tools.find((tool) => tool.name === node.tool_name)?.display_name ?? node.tool_name ?? "Tool";
+    }
+    return agents.find((agent) => agent.id === node.agent_id)?.name ?? node.agent_id ?? "Agent";
+  }
+
   async function saveWorkflow() {
     if (workflowSaveState === "saving") return;
     if (workflowManaged) {
@@ -460,6 +483,7 @@ export default function App() {
       setMaintenanceSourceText("");
       setMaintenanceSourceFile("");
       setWorkflowResponse(null);
+      setWorkflowFailure(null);
       setWorkflowSaveState("idle");
       setWorkflowError("");
     } catch (requestError) {
@@ -491,6 +515,7 @@ export default function App() {
     setAudioFile(null);
     setTranscription(null);
     setWorkflowResponse(null);
+    setWorkflowFailure(null);
     setWorkflowSaveState("idle");
     setWorkflowError("");
   }
@@ -527,6 +552,9 @@ export default function App() {
     }
     setWorkflowLoading(true);
     setWorkflowError("");
+    setWorkflowFailure(null);
+    setWorkflowResponse(null);
+    let failure: WorkflowFailure | null = null;
     try {
       const result = await fetch(`${API_URL}/v1/workflows/run`, {
         method: "POST",
@@ -537,10 +565,35 @@ export default function App() {
           user_id: "local-user",
         }),
       });
-      if (!result.ok) throw new Error(`Workflow respondeu com HTTP ${result.status}.`);
+      if (!result.ok) {
+        const payload: unknown = await result.json().catch(() => null);
+        const envelope = isRecord(payload) ? payload : null;
+        const detail = envelope && "detail" in envelope ? envelope.detail : payload;
+        const detailRecord = isRecord(detail) ? detail : null;
+        const detailMessage = detailRecord && typeof detailRecord.message === "string"
+          ? detailRecord.message
+          : typeof detail === "string"
+            ? detail
+            : `HTTP ${result.status} ${result.statusText || "Workflow error"}; o servidor não retornou detalhes estruturados.`;
+        failure = {
+          status: result.status,
+          message: detailMessage,
+          ...(detailRecord && typeof detailRecord.code === "string" ? { code: detailRecord.code } : {}),
+          ...(detailRecord && typeof detailRecord.run_id === "string" ? { run_id: detailRecord.run_id } : {}),
+          ...(detailRecord && typeof detailRecord.trace_id === "string" ? { trace_id: detailRecord.trace_id } : {}),
+          ...(detailRecord && typeof detailRecord.failed_node === "string" ? { failed_node: detailRecord.failed_node } : {}),
+          ...(detailRecord && typeof detailRecord.provider === "string" ? { provider: detailRecord.provider } : {}),
+          ...(detailRecord && typeof detailRecord.model_name === "string" ? { model_name: detailRecord.model_name } : {}),
+          ...(detailRecord && typeof detailRecord.timeout_seconds === "number" ? { timeout_seconds: detailRecord.timeout_seconds } : {}),
+        };
+        throw new Error(detailMessage);
+      }
       setWorkflowResponse(await result.json() as WorkflowRunResponse);
     } catch (requestError) {
-      setWorkflowError(requestError instanceof Error ? requestError.message : "Não foi possível executar o workflow.");
+      const message = requestError instanceof Error ? requestError.message : "Não foi possível executar o workflow.";
+      failure ??= { status: "Network error", message };
+      setWorkflowFailure(failure);
+      setWorkflowError(message);
     } finally {
       setWorkflowLoading(false);
     }
@@ -621,7 +674,7 @@ export default function App() {
             <button className={`nav-item ${activeSection === "workflow" ? "active" : ""}`} onClick={() => setActiveSection("workflow")}><Workflow size={16} /> Workflows</button>
             <button className={`nav-item ${activeSection === "definition" ? "active" : ""}`} onClick={() => setActiveSection("definition")}><Layers3 size={16} /> Definition</button>
             <button className={`nav-item ${activeSection === "memory" ? "active" : ""}`} onClick={() => setActiveSection("memory")}><Database size={16} /> Memory</button>
-            <button className={`nav-item ${activeSection === "trace" ? "active" : ""}`} onClick={() => setActiveSection("trace")}><GitBranch size={16} /> Trace</button>
+            <button className={`nav-item ${activeSection === "trace" ? "active" : ""}`} onClick={() => setActiveSection("trace")}><GitBranch size={16} /> Agent traces</button>
           </nav>
 
           <div className="sidebar-footer">
@@ -903,8 +956,8 @@ export default function App() {
             <div className="definition-panel definition-panel--section trace-panel">
               <div className="panel-heading">
                 <div>
-                  <div className="eyebrow">Trace</div>
-                  <h2>Latest execution</h2>
+                  <div className="eyebrow">Agent sandbox trace</div>
+                  <h2>Latest agent run</h2>
                 </div>
                 <GitBranch size={18} />
               </div>
@@ -954,7 +1007,7 @@ export default function App() {
                   )}
                 </>
               ) : (
-                <div className="inspector-empty">Run the sandbox to generate a trace.</div>
+                <div className="inspector-empty">Execute um agente no Builder para ver seu trace. Falhas de workflows aparecem no Workflow inspector.</div>
               )}
             </div>
           )}
@@ -1002,16 +1055,30 @@ export default function App() {
                 <Workflow size={18} />
               </div>
               <div className="sandbox-rules">
-                <div className="mini-stat"><GitBranch size={14} /> PM → Architect</div>
-                <div className="mini-stat"><Shield size={14} /> No tools</div>
+                <div className="mini-stat"><GitBranch size={14} /> {workflowName}</div>
+                {workflowNodes.map((node, index) => (
+                  <div className="mini-stat" key={node.id}>
+                    {String(index + 1).padStart(2, "0")} · {workflowNodeName(node)} · {node.kind === "tool" ? "tool" : "agent"}
+                  </div>
+                ))}
               </div>
-              {workflowResponse ? (
+              {workflowFailure ? (
+                <div className="trace-identifiers workflow-identifiers workflow-failure">
+                  <div><span>Execution</span><code>{typeof workflowFailure.status === "number" ? `HTTP ${workflowFailure.status}` : workflowFailure.status} · {workflowFailure.code ?? "failed"}</code></div>
+                  <div><span>Reason</span><code>{workflowFailure.message}</code></div>
+                  {workflowFailure.failed_node && <div><span>Failed node</span><code>{workflowFailure.failed_node}</code></div>}
+                  {(workflowFailure.provider || workflowFailure.model_name) && <div><span>Provider / model</span><code>{[workflowFailure.provider, workflowFailure.model_name].filter(Boolean).join(" · ")}</code></div>}
+                  {workflowFailure.timeout_seconds !== undefined && <div><span>Timeout</span><code>{workflowFailure.timeout_seconds}s</code></div>}
+                  {workflowFailure.run_id && <div><span>Workflow run</span><code>{workflowFailure.run_id}</code></div>}
+                  {workflowFailure.trace_id && <div><span>Parent trace</span><code>{workflowFailure.trace_id}</code></div>}
+                </div>
+              ) : workflowResponse ? (
                 <div className="trace-identifiers workflow-identifiers">
                   <div><span>Workflow run</span><code>{workflowResponse.run.id}</code></div>
                   <div><span>Parent trace</span><code>{workflowResponse.run.trace_id}</code></div>
-                  <div><span>Models</span><code>{workflowResponse.run.models_used.join(" · ") || "local-deterministic"}</code></div>
+                  <div><span>Models</span><code>{workflowResponse.run.models_used.join(" · ") || "No model call recorded"}</code></div>
                 </div>
-              ) : <div className="inspector-empty"><Workflow size={28} /><p>O trace pai aparecerá aqui depois da execução.</p></div>}
+              ) : <div className="inspector-empty"><Workflow size={28} /><p>Execute o fluxo para ver o status, os IDs de run/trace e os detalhes de falha.</p></div>}
             </div>
           ) : (
           <>

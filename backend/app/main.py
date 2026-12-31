@@ -541,6 +541,9 @@ def _maintenance_error_response(
     error: Exception,
     run_id: str,
     trace_id: str,
+    *,
+    failed_node: str | None = None,
+    timeout_seconds: float | None = None,
 ) -> HTTPException:
     if isinstance(error, KeyError):
         status_code, code = status.HTTP_404_NOT_FOUND, "artifact_not_found"
@@ -555,13 +558,32 @@ def _maintenance_error_response(
     else:
         status_code, code = status.HTTP_500_INTERNAL_SERVER_ERROR, "extraction_failed"
     message = str(error) or "Maintenance extraction failed."
+    if code == "extraction_timeout" and not str(error):
+        timeout_seconds = timeout_seconds or _MAINTENANCE_TIMEOUT_SECONDS
+        message = _maintenance_timeout_message(timeout_seconds, failed_node)
+    provider = (
+        "ollama"
+        if isinstance(_maintenance_model, OllamaModel)
+        else "openai"
+        if isinstance(_maintenance_model, OpenAIModel)
+        else None
+    )
     detail = MaintenanceExtractionError(
         code=code,
         message=message[:1000],
         run_id=run_id,
         trace_id=trace_id,
+        failed_node=failed_node,
+        provider=provider,
+        model_name=getattr(_maintenance_model, "model", None),
+        timeout_seconds=timeout_seconds if code == "extraction_timeout" else None,
     )
     return HTTPException(status_code=status_code, detail=detail.model_dump(mode="json"))
+
+
+def _maintenance_timeout_message(timeout_seconds: float, failed_node: str | None) -> str:
+    stage = f" while node '{failed_node}' was running" if failed_node else ""
+    return f"Workflow execution exceeded its {timeout_seconds:g}s timeout{stage}."
 
 
 async def extract_maintenance(
@@ -627,10 +649,17 @@ async def extract_maintenance(
 
         execution.add_done_callback(release_timed_out_execution)
         workflow_run.status = "failed"
-        workflow_run.error = str(error)
+        failed_node = workflow_run.current_node
+        workflow_run.error = _maintenance_timeout_message(_MAINTENANCE_TIMEOUT_SECONDS, failed_node)
         workflow_run.duration_ms = (perf_counter() - started_at) * 1000
         run_store.fail_workflow(workflow_run)
-        raise _maintenance_error_response(error, run_id, trace_id) from error
+        raise _maintenance_error_response(
+            error,
+            run_id,
+            trace_id,
+            failed_node=failed_node,
+            timeout_seconds=_MAINTENANCE_TIMEOUT_SECONDS,
+        ) from error
     except Exception as error:
         _MAINTENANCE_EXECUTION_SLOTS.release()
         if workflow_run.status == "running":
@@ -638,7 +667,17 @@ async def extract_maintenance(
             workflow_run.error = str(error)
             workflow_run.duration_ms = (perf_counter() - started_at) * 1000
             run_store.fail_workflow(workflow_run)
-        raise _maintenance_error_response(error, run_id, trace_id) from error
+        raise _maintenance_error_response(
+            error,
+            run_id,
+            trace_id,
+            failed_node=workflow_run.current_node,
+            timeout_seconds=(
+                _MAINTENANCE_MODEL_TIMEOUT_SECONDS
+                if isinstance(error.__cause__, TimeoutError)
+                else _MAINTENANCE_TIMEOUT_SECONDS
+            ),
+        ) from error
 
     _MAINTENANCE_EXECUTION_SLOTS.release()
     try:
@@ -751,10 +790,17 @@ async def _run_managed_maintenance_workflow(
 
         execution.add_done_callback(release_timed_out_execution)
         workflow_run.status = "failed"
-        workflow_run.error = str(error)
+        failed_node = workflow_run.current_node
+        workflow_run.error = _maintenance_timeout_message(_MAINTENANCE_TIMEOUT_SECONDS, failed_node)
         workflow_run.duration_ms = (perf_counter() - started_at) * 1000
         run_store.fail_workflow(workflow_run)
-        raise _maintenance_error_response(error, run_id, trace_id) from error
+        raise _maintenance_error_response(
+            error,
+            run_id,
+            trace_id,
+            failed_node=failed_node,
+            timeout_seconds=_MAINTENANCE_TIMEOUT_SECONDS,
+        ) from error
     except Exception as error:
         _MAINTENANCE_EXECUTION_SLOTS.release()
         if workflow_run.status == "running":
@@ -762,7 +808,17 @@ async def _run_managed_maintenance_workflow(
             workflow_run.error = str(error)
             workflow_run.duration_ms = (perf_counter() - started_at) * 1000
             run_store.fail_workflow(workflow_run)
-        raise _maintenance_error_response(error, run_id, trace_id) from error
+        raise _maintenance_error_response(
+            error,
+            run_id,
+            trace_id,
+            failed_node=workflow_run.current_node,
+            timeout_seconds=(
+                _MAINTENANCE_MODEL_TIMEOUT_SECONDS
+                if isinstance(error.__cause__, TimeoutError)
+                else _MAINTENANCE_TIMEOUT_SECONDS
+            ),
+        ) from error
 
     _MAINTENANCE_EXECUTION_SLOTS.release()
     return response
