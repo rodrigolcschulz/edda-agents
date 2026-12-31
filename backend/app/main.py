@@ -988,7 +988,7 @@ def get_overview() -> dict[str, int | None]:
     if draft_store is None or workflow_store is None or run_store is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Overview stores are not initialized.")
     return {
-        "agents_count": len(list_drafts()),
+        "agents_count": len(list_agent_catalog()),
         "workflows_count": len(list_workflows()),
         "runs_count": run_store.count_runs(),
     }

@@ -26,7 +26,7 @@ class FakeRunStore:
 
 class FakeDraftStore:
     def list(self) -> list[tuple[str, str, int]]:
-        return [("agent-1", "Agent 1", 1)]
+        return []
 
 
 class FakeWorkflowStore:

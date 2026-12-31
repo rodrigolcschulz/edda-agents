@@ -886,9 +886,9 @@ export default function App() {
               <div className="home-cards">
                 <button type="button" className="home-card" onClick={() => setActiveSection("agents")}>
                   <span className="home-card__icon"><Bot size={19} /></span>
-                  <span className="home-card__label">Agentes cadastrados</span>
+                  <span className="home-card__label">Agentes no catálogo</span>
                   <strong>{overviewStats ? overviewStats.agents_count : overviewLoading ? "…" : "—"}</strong>
-                  <small>Agentes próprios salvos</small>
+                  <small>Inclui agentes gerenciados</small>
                 </button>
                 <button type="button" className="home-card" onClick={() => setActiveSection("workflow")}>
                   <span className="home-card__icon"><Workflow size={19} /></span>
