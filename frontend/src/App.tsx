@@ -17,6 +17,7 @@ import {
   Sparkles,
   Wand2,
   Plus,
+  RefreshCw,
   Workflow,
   Play,
   FileOutput,
@@ -43,6 +44,65 @@ type RunResponse = {
   status: string;
   steps: RunStep[];
   memories_used: string[];
+};
+type PersistedRun = {
+  id: string;
+  kind: string;
+  agent_id: string | null;
+  workflow_id: string | null;
+  status: string;
+  model_name: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost: number | null;
+  cost_currency: string | null;
+  duration_ms: number | null;
+  trace_id: string | null;
+  error_code: string | null;
+  started_at: string;
+  finished_at: string | null;
+};
+type RunGeneration = {
+  id: number;
+  model_name: string;
+  provider: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost: number | null;
+  cost_currency: string | null;
+  latency_ms: number | null;
+  created_at: string;
+};
+type RunDetail = {
+  run: PersistedRun & {
+    parent_run_id: string | null;
+    parent_trace_id: string | null;
+    workflow_version: number | null;
+    thread_id: string;
+  };
+  generations: RunGeneration[];
+  steps: {
+    id: number;
+    kind: string;
+    name: string;
+    status: string;
+    duration_ms: number | null;
+  }[];
+  nodes: {
+    node_id: string;
+    kind: string;
+    agent_run_id: string | null;
+    tool_name: string | null;
+    status: string;
+    model_name: string | null;
+    total_tokens: number;
+    estimated_cost: number | null;
+    cost_currency: string | null;
+    duration_ms: number | null;
+    trace_id: string;
+  }[];
 };
 type WorkflowArtifact = { id: string; type: string; content: unknown; source_node_id: string | null };
 type WorkflowNodeRun = {
@@ -155,6 +215,15 @@ function formatDuration(durationMs: number): string {
   return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
 }
 
+function formatCost(cost: number | null, currency: string | null): string {
+  return cost === null ? "N/D" : `${currency ?? "USD"} ${cost.toFixed(4)}`;
+}
+
+function formatTimestamp(timestamp: string): string {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? timestamp : date.toLocaleString("pt-BR");
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -187,7 +256,14 @@ export default function App() {
   const [retrievalEnabled, setRetrievalEnabled] = useState(defaultAgent.retrieval_enabled);
   const [message, setMessage] = useState("Qual é a política de reembolso para clientes do plano Gold?");
   const [response, setResponse] = useState<RunResponse | null>(null);
-  const [runHistory, setRunHistory] = useState<RunResponse[]>([]);
+  const [persistedRuns, setPersistedRuns] = useState<PersistedRun[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [selectedRun, setSelectedRun] = useState<RunDetail | null>(null);
+  const [runsLoading, setRunsLoading] = useState(false);
+  const [runDetailLoading, setRunDetailLoading] = useState(false);
+  const [runsError, setRunsError] = useState("");
+  const [runDetailError, setRunDetailError] = useState("");
+  const [runsRefreshKey, setRunsRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [nodes, setNodes] = useState<BuilderNode[]>(defaultNodes);
@@ -269,6 +345,58 @@ export default function App() {
       .catch(() => undefined);
   }, []);
 
+  useEffect(() => {
+    if (activeSection !== "trace") return;
+    let cancelled = false;
+    setRunsLoading(true);
+    setRunsError("");
+    fetch(`${API_URL}/v1/runs?limit=100`)
+      .then(async (result) => {
+        if (!result.ok) throw new Error(`Não foi possível carregar as execuções (HTTP ${result.status}).`);
+        return await result.json() as { items: PersistedRun[] };
+      })
+      .then(({ items }) => {
+        if (cancelled) return;
+        setPersistedRuns(items);
+        setSelectedRunId((current) => current && items.some((run) => run.id === current)
+          ? current
+          : items[0]?.id ?? null);
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) setRunsError(requestError instanceof Error ? requestError.message : "Não foi possível carregar as execuções.");
+      })
+      .finally(() => {
+        if (!cancelled) setRunsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activeSection, runsRefreshKey]);
+
+  useEffect(() => {
+    if (activeSection !== "trace" || !selectedRunId) {
+      setSelectedRun(null);
+      return;
+    }
+    let cancelled = false;
+    setRunDetailLoading(true);
+    setRunDetailError("");
+    setSelectedRun(null);
+    fetch(`${API_URL}/v1/runs/${encodeURIComponent(selectedRunId)}`)
+      .then(async (result) => {
+        if (!result.ok) throw new Error(`Não foi possível carregar os detalhes (HTTP ${result.status}).`);
+        return await result.json() as RunDetail;
+      })
+      .then((detail) => {
+        if (!cancelled) setSelectedRun(detail);
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) setRunDetailError(requestError instanceof Error ? requestError.message : "Não foi possível carregar os detalhes.");
+      })
+      .finally(() => {
+        if (!cancelled) setRunDetailLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activeSection, selectedRunId]);
+
   async function loadAgent(agentId: string) {
     if (agents.find((agent) => agent.id === agentId)?.managed) return;
     const result = await fetch(`${API_URL}/v1/agents/drafts/${agentId}`);
@@ -281,7 +409,6 @@ export default function App() {
     setRetrievalEnabled(draft.agent.retrieval_enabled);
     setDraftVersion(draft.version);
     setResponse(null);
-    setRunHistory([]);
     setSaveState("idle");
     setActiveSection("builder");
   }
@@ -315,7 +442,6 @@ export default function App() {
     setRetrievalEnabled(defaultAgent.retrieval_enabled);
     setDraftVersion(null);
     setResponse(null);
-    setRunHistory([]);
     setSaveState("idle");
     setActiveSection("builder");
   }
@@ -346,11 +472,11 @@ export default function App() {
       if (!result.ok) throw new Error(`API respondeu com HTTP ${result.status}`);
       const nextResponse = (await result.json()) as RunResponse;
       setResponse(nextResponse);
-      setRunHistory((current) => [nextResponse, ...current].slice(0, 10));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Não foi possível executar o agente.");
     } finally {
       setLoading(false);
+      setRunsRefreshKey((current) => current + 1);
     }
   }
 
@@ -612,6 +738,7 @@ export default function App() {
       setWorkflowError(message);
     } finally {
       setWorkflowLoading(false);
+      setRunsRefreshKey((current) => current + 1);
     }
   }
 
@@ -1001,58 +1128,141 @@ export default function App() {
             <div className="definition-panel definition-panel--section trace-panel">
               <div className="panel-heading">
                 <div>
-                  <div className="eyebrow">Agent sandbox trace</div>
-                  <h2>Latest agent run</h2>
+                  <div className="eyebrow">Persisted observability</div>
+                  <h2>Agent runs</h2>
                 </div>
-                <GitBranch size={18} />
+                <button
+                  type="button"
+                  className="run-refresh"
+                  onClick={() => setRunsRefreshKey((current) => current + 1)}
+                  disabled={runsLoading}
+                  aria-label="Atualizar execuções"
+                >
+                  {runsLoading ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
+                  Atualizar
+                </button>
               </div>
-              {response ? (
-                <>
-                  <div className="trace-summary-grid">
-                    <div><span>Status</span><strong>{response.status}</strong></div>
-                    <div><span>Model</span><strong>{response.model_name ?? model}</strong></div>
-                    <div><span>Total tokens</span><strong>{response.total_tokens}</strong></div>
-                    <div><span>Input / output</span><strong>{response.input_tokens} / {response.output_tokens}</strong></div>
-                    <div><span>Estimated cost</span><strong>{response.estimated_cost === null ? "Not configured" : `${response.cost_currency ?? "USD"} ${response.estimated_cost.toFixed(2)}`}</strong></div>
-                  </div>
-                  <div className="trace-identifiers">
-                    <div><span>Run ID</span><code>{response.run_id}</code></div>
-                    <div><span>Trace ID</span><code>{response.trace_id}</code></div>
-                  </div>
-                  <div className="trace-list trace-list--panel">
-                    {response.steps.map((step, index) => (
-                      <div className="trace-step" key={`${step.name}-${index}`}>
-                        <span className="trace-index">0{index + 1}</span>
-                        <div><strong>{step.name}</strong><p>{step.detail}</p></div>
-                        <Check size={14} />
-                      </div>
+              <p className="run-history-caption">Execuções persistidas mais recentes. Selecione um run para inspecionar métricas e etapas.</p>
+              {runsError && <div className="error-message"><CircleAlert size={16} /> {runsError}</div>}
+              <div className="runs-table-wrap">
+                <table className="runs-table">
+                  <thead>
+                    <tr>
+                      <th>Início</th>
+                      <th>Agente / workflow</th>
+                      <th>Modelo</th>
+                      <th>Status</th>
+                      <th>Tokens</th>
+                      <th>Custo estimado</th>
+                      <th>Duração</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {persistedRuns.map((run) => (
+                      <tr key={run.id} className={selectedRunId === run.id ? "is-selected" : ""}>
+                        <td>{formatTimestamp(run.started_at)}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="run-select"
+                            onClick={() => setSelectedRunId(run.id)}
+                            aria-pressed={selectedRunId === run.id}
+                          >
+                            {run.agent_id ?? run.workflow_id ?? run.kind}
+                          </button>
+                          <small>{run.kind} · {run.id.slice(0, 8)}</small>
+                        </td>
+                        <td>{run.model_name ?? "—"}</td>
+                        <td><span className={`run-status run-status--${run.status}`}>{run.status}</span></td>
+                        <td>{run.total_tokens.toLocaleString("pt-BR")}</td>
+                        <td>{formatCost(run.estimated_cost, run.cost_currency)}</td>
+                        <td>{run.duration_ms === null ? "—" : formatDuration(run.duration_ms)}</td>
+                      </tr>
                     ))}
-                  </div>
-                  {runHistory.length > 1 && (
-                    <div className="run-history">
-                      <div className="run-history-heading">
-                        <div>
-                          <div className="eyebrow">Trace history</div>
-                          <h3>Previous executions</h3>
-                        </div>
-                        <span>{runHistory.length - 1} stored</span>
-                      </div>
-                      <div className="run-history-list">
-                        {runHistory.slice(1).map((run) => (
-                          <div className="run-history-item" key={run.run_id}>
-                            <div>
-                              <strong>{run.model_name ?? model}</strong>
-                              <span>{run.status} · {run.total_tokens} tokens · {run.run_id}</span>
-                            </div>
-                            <b>{run.estimated_cost === null ? "Not configured" : `${run.cost_currency ?? "USD"} ${run.estimated_cost.toFixed(2)}`}</b>
-                          </div>
-                        ))}
-                      </div>
+                  </tbody>
+                </table>
+                {runsLoading && <div className="runs-message"><LoaderCircle className="spin" size={17} /> Carregando execuções…</div>}
+                {!runsLoading && !runsError && persistedRuns.length === 0 && (
+                  <div className="runs-message">Nenhuma execução persistida. Execute um agente ou workflow com o banco configurado.</div>
+                )}
+              </div>
+
+              {selectedRunId && (
+                <section className="run-detail" aria-label="Detalhes da execução selecionada">
+                  <div className="run-history-heading">
+                    <div>
+                      <div className="eyebrow">Run detail</div>
+                      <h3>{selectedRun?.run.agent_id ?? selectedRun?.run.workflow_id ?? "Execução selecionada"}</h3>
                     </div>
+                    {runDetailLoading && <LoaderCircle className="spin" size={17} />}
+                  </div>
+                  {runDetailError && <div className="error-message"><CircleAlert size={16} /> {runDetailError}</div>}
+                  {selectedRun && (
+                    <>
+                      <div className="trace-summary-grid">
+                        <div><span>Status</span><strong>{selectedRun.run.status}</strong></div>
+                        <div><span>Modelo</span><strong>{selectedRun.run.model_name ?? "—"}</strong></div>
+                        <div><span>Total tokens</span><strong>{selectedRun.run.total_tokens.toLocaleString("pt-BR")}</strong></div>
+                        <div><span>Entrada / saída</span><strong>{selectedRun.run.input_tokens} / {selectedRun.run.output_tokens}</strong></div>
+                        <div><span>Custo estimado</span><strong>{formatCost(selectedRun.run.estimated_cost, selectedRun.run.cost_currency)}</strong></div>
+                      </div>
+                      <div className="trace-identifiers">
+                        <div><span>Run ID</span><code>{selectedRun.run.id}</code></div>
+                        {selectedRun.run.trace_id && <div><span>Trace ID</span><code>{selectedRun.run.trace_id}</code></div>}
+                        {selectedRun.run.parent_run_id && <div><span>Parent run</span><code>{selectedRun.run.parent_run_id}</code></div>}
+                        {selectedRun.run.error_code && <div><span>Erro</span><code>{selectedRun.run.error_code}</code></div>}
+                      </div>
+                      {selectedRun.generations.length > 0 && (
+                        <div className="run-detail-section">
+                          <h4>Generations</h4>
+                          <div className="run-detail-list">
+                            {selectedRun.generations.map((generation) => (
+                              <div className="run-detail-item" key={generation.id}>
+                                <div>
+                                  <strong>{generation.model_name}</strong>
+                                  <span>{generation.provider ?? "provider N/D"} · {generation.input_tokens} entrada / {generation.output_tokens} saída · {generation.latency_ms === null ? "latência N/D" : formatDuration(generation.latency_ms)}</span>
+                                </div>
+                                <b>{formatCost(generation.estimated_cost, generation.cost_currency)}</b>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {selectedRun.steps.length > 0 && (
+                        <div className="run-detail-section">
+                          <h4>Etapas</h4>
+                          <div className="run-detail-list">
+                            {selectedRun.steps.map((step) => (
+                              <div className="run-detail-item" key={step.id}>
+                                <div><strong>{step.name}</strong><span>{step.kind} · {step.status}</span></div>
+                                <b>{step.duration_ms === null ? "—" : formatDuration(step.duration_ms)}</b>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {selectedRun.nodes.length > 0 && (
+                        <div className="run-detail-section">
+                          <h4>Nós do workflow</h4>
+                          <div className="run-detail-list">
+                            {selectedRun.nodes.map((node) => (
+                              <div className="run-detail-item" key={node.node_id}>
+                                <div>
+                                  <strong>{node.node_id}</strong>
+                                  <span>{node.kind === "tool" ? node.tool_name : node.model_name} · {node.status} · {node.total_tokens} tokens</span>
+                                </div>
+                                <b>{formatCost(node.estimated_cost, node.cost_currency)}</b>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
-                </>
-              ) : (
-                <div className="inspector-empty">Execute um agente no Builder para ver seu trace. Falhas de workflows aparecem no Workflow inspector.</div>
+                  {!runDetailLoading && !runDetailError && !selectedRun && (
+                    <div className="runs-message">Não foi possível encontrar os detalhes deste run.</div>
+                  )}
+                </section>
               )}
             </div>
           )}

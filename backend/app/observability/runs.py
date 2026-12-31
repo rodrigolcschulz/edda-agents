@@ -39,7 +39,8 @@ class RunStore:
                     input_tokens integer NOT NULL DEFAULT 0,
                     output_tokens integer NOT NULL DEFAULT 0,
                     total_tokens integer NOT NULL DEFAULT 0,
-                    estimated_cost numeric NOT NULL DEFAULT 0,
+                    estimated_cost numeric,
+                    cost_currency text,
                     duration_ms integer,
                     trace_id text,
                     error_code text,
@@ -58,7 +59,8 @@ class RunStore:
                     input_tokens integer NOT NULL DEFAULT 0,
                     output_tokens integer NOT NULL DEFAULT 0,
                     total_tokens integer NOT NULL DEFAULT 0,
-                    estimated_cost numeric NOT NULL DEFAULT 0,
+                    estimated_cost numeric,
+                    cost_currency text,
                     latency_ms integer,
                     provider text,
                     created_at timestamptz NOT NULL DEFAULT now()
@@ -88,7 +90,8 @@ class RunStore:
                     input_tokens integer NOT NULL DEFAULT 0,
                     output_tokens integer NOT NULL DEFAULT 0,
                     total_tokens integer NOT NULL DEFAULT 0,
-                    estimated_cost numeric NOT NULL DEFAULT 0,
+                    estimated_cost numeric,
+                    cost_currency text,
                     duration_ms integer,
                     trace_id text NOT NULL,
                     input_artifact_ids text[] NOT NULL DEFAULT '{}',
@@ -107,6 +110,9 @@ class RunStore:
                 ALTER TABLE runs ADD COLUMN IF NOT EXISTS output_tokens integer NOT NULL DEFAULT 0;
                 ALTER TABLE runs ADD COLUMN IF NOT EXISTS total_tokens integer NOT NULL DEFAULT 0;
                 ALTER TABLE runs ADD COLUMN IF NOT EXISTS estimated_cost numeric NOT NULL DEFAULT 0;
+                ALTER TABLE runs ALTER COLUMN estimated_cost DROP NOT NULL;
+                ALTER TABLE runs ALTER COLUMN estimated_cost DROP DEFAULT;
+                ALTER TABLE runs ADD COLUMN IF NOT EXISTS cost_currency text;
                 ALTER TABLE runs ADD COLUMN IF NOT EXISTS duration_ms integer;
                 ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_code text;
                 ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_message text;
@@ -114,6 +120,12 @@ class RunStore:
                 ALTER TABLE workflow_node_runs ALTER COLUMN agent_run_id DROP NOT NULL;
                 ALTER TABLE workflow_node_runs ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'agent';
                 ALTER TABLE workflow_node_runs ADD COLUMN IF NOT EXISTS tool_name text;
+                ALTER TABLE workflow_node_runs ALTER COLUMN estimated_cost DROP NOT NULL;
+                ALTER TABLE workflow_node_runs ALTER COLUMN estimated_cost DROP DEFAULT;
+                ALTER TABLE workflow_node_runs ADD COLUMN IF NOT EXISTS cost_currency text;
+                ALTER TABLE run_generations ALTER COLUMN estimated_cost DROP NOT NULL;
+                ALTER TABLE run_generations ALTER COLUMN estimated_cost DROP DEFAULT;
+                ALTER TABLE run_generations ADD COLUMN IF NOT EXISTS cost_currency text;
 
                 CREATE INDEX IF NOT EXISTS runs_agent_started_idx ON runs (agent_id, started_at DESC);
                 CREATE INDEX IF NOT EXISTS runs_status_started_idx ON runs (status, started_at DESC);
@@ -126,6 +138,119 @@ class RunStore:
                 ALTER TABLE runs ALTER COLUMN input SET DEFAULT '{}'::jsonb;
                 """
             )
+
+    def list_runs(
+        self,
+        *,
+        limit: int = 50,
+        kind: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not self._connection:
+            return []
+
+        conditions: list[str] = []
+        params: list[Any] = []
+        if kind:
+            conditions.append("kind = %s")
+            params.append(kind)
+        if status:
+            conditions.append("status = %s")
+            params.append(status)
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params.append(limit)
+
+        with self._connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                SELECT id::text, kind, agent_id, workflow_id, status, model_name,
+                    input_tokens, output_tokens, total_tokens,
+                    estimated_cost::double precision, cost_currency, duration_ms,
+                    trace_id, error_code, started_at, finished_at
+                FROM runs
+                {where_clause}
+                ORDER BY started_at DESC, id DESC
+                LIMIT %s
+                """,
+                tuple(params),
+            )
+            return self._rows_as_dicts(cursor)
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        if not self._connection:
+            return None
+
+        with self._connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id::text, kind, agent_id, workflow_id, parent_run_id::text,
+                    parent_trace_id, workflow_version, thread_id, status, model_name,
+                    input_tokens, output_tokens, total_tokens,
+                    estimated_cost::double precision, cost_currency, duration_ms,
+                    trace_id, error_code, started_at, finished_at
+                FROM runs
+                WHERE id = %s::uuid
+                """,
+                (run_id,),
+            )
+            run_rows = self._rows_as_dicts(cursor)
+            if not run_rows:
+                return None
+
+            cursor.execute(
+                """
+                SELECT id, node_id, agent_id, model_name, input_tokens, output_tokens,
+                    total_tokens, estimated_cost::double precision, cost_currency,
+                    latency_ms, provider, created_at
+                FROM run_generations
+                WHERE run_id = %s::uuid
+                ORDER BY id
+                """,
+                (run_id,),
+            )
+            generations = self._rows_as_dicts(cursor)
+
+            cursor.execute(
+                """
+                SELECT id, node_id, kind, name, status, duration_ms, started_at, finished_at
+                FROM run_steps
+                WHERE run_id = %s::uuid
+                ORDER BY id
+                """,
+                (run_id,),
+            )
+            steps = self._rows_as_dicts(cursor)
+
+            cursor.execute(
+                """
+                SELECT node_id, kind, agent_run_id::text, tool_name, status, model_name,
+                    input_tokens, output_tokens, total_tokens,
+                    estimated_cost::double precision, cost_currency, duration_ms, trace_id
+                FROM workflow_node_runs
+                WHERE workflow_run_id = %s::uuid
+                ORDER BY created_at, node_id
+                """,
+                (run_id,),
+            )
+            nodes = self._rows_as_dicts(cursor)
+            return {
+                "run": run_rows[0],
+                "generations": generations,
+                "steps": steps,
+                "nodes": nodes,
+            }
+
+    @staticmethod
+    def _rows_as_dicts(cursor: Any) -> list[dict[str, Any]]:
+        columns = [column.name for column in cursor.description]
+        rows: list[dict[str, Any]] = []
+        for values in cursor.fetchall():
+            row = dict(zip(columns, values))
+            for key, value in row.items():
+                if isinstance(value, datetime):
+                    row[key] = value.isoformat()
+            rows.append(row)
+        return rows
 
     def start(self, agent: AgentDefinition, request: RunRequest, run_id: str, trace_id: str) -> None:
         if not self._connection:
@@ -249,7 +374,8 @@ class RunStore:
                 """
                 UPDATE runs
                 SET status = %s, output = %s, input_tokens = %s, output_tokens = %s,
-                    total_tokens = %s, estimated_cost = %s, duration_ms = %s, finished_at = now()
+                    total_tokens = %s, estimated_cost = %s, cost_currency = %s,
+                    duration_ms = %s, finished_at = now()
                 WHERE id = %s::uuid
                 """,
                 (
@@ -258,7 +384,8 @@ class RunStore:
                     workflow_run.input_tokens,
                     workflow_run.output_tokens,
                     workflow_run.total_tokens,
-                    workflow_run.estimated_cost or 0,
+                    workflow_run.estimated_cost,
+                    workflow_run.cost_currency,
                     round(workflow_run.duration_ms),
                     workflow_run.id,
                 ),
@@ -287,10 +414,10 @@ class RunStore:
             """
             INSERT INTO workflow_node_runs (
                 workflow_run_id, node_id, kind, agent_run_id, tool_name, status, model_name,
-                input_tokens, output_tokens, total_tokens, estimated_cost,
+                input_tokens, output_tokens, total_tokens, estimated_cost, cost_currency,
                 duration_ms, trace_id, input_artifact_ids, output_artifact_ids
             )
-            VALUES (%s::uuid, %s, %s, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s::uuid, %s, %s, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (workflow_run_id, node_id) DO UPDATE SET
                 kind = EXCLUDED.kind,
                 agent_run_id = EXCLUDED.agent_run_id,
@@ -301,6 +428,7 @@ class RunStore:
                 output_tokens = EXCLUDED.output_tokens,
                 total_tokens = EXCLUDED.total_tokens,
                 estimated_cost = EXCLUDED.estimated_cost,
+                cost_currency = EXCLUDED.cost_currency,
                 duration_ms = EXCLUDED.duration_ms,
                 trace_id = EXCLUDED.trace_id,
                 input_artifact_ids = EXCLUDED.input_artifact_ids,
@@ -317,7 +445,8 @@ class RunStore:
                 node_run.input_tokens,
                 node_run.output_tokens,
                 node_run.total_tokens,
-                node_run.estimated_cost or 0,
+                node_run.estimated_cost,
+                node_run.cost_currency,
                 round(node_run.duration_ms),
                 node_run.trace_id,
                 node_run.input_artifact_ids,
@@ -345,6 +474,7 @@ class RunStore:
                     output_tokens = %s,
                     total_tokens = %s,
                     estimated_cost = %s,
+                    cost_currency = %s,
                     duration_ms = %s,
                     finished_at = %s
                 WHERE id = %s
@@ -356,6 +486,7 @@ class RunStore:
                     response.output_tokens,
                     response.total_tokens,
                     response.estimated_cost,
+                    response.cost_currency,
                     round(duration_ms),
                     finished_at,
                     response.run_id,
@@ -364,9 +495,10 @@ class RunStore:
             cursor.execute(
                 """
                 INSERT INTO run_generations (
-                    run_id, agent_id, model_name, input_tokens, output_tokens, total_tokens, estimated_cost, latency_ms, provider
+                    run_id, agent_id, model_name, input_tokens, output_tokens, total_tokens,
+                    estimated_cost, cost_currency, latency_ms, provider
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     response.run_id,
@@ -376,6 +508,7 @@ class RunStore:
                     response.output_tokens,
                     response.total_tokens,
                     response.estimated_cost,
+                    response.cost_currency,
                     round(duration_ms),
                     (response.model_name or agent.model).split(":", 1)[0],
                 ),

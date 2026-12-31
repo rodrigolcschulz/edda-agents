@@ -8,9 +8,9 @@ from pathlib import Path
 from threading import BoundedSemaphore, Thread
 from time import perf_counter
 from typing import Any, AsyncIterator
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.agents.store import AgentDraftStore
@@ -228,6 +228,29 @@ def run_agent(agent: AgentDefinition, request: RunRequest) -> RunResponse:
 
 
 app.post("/v1/agents/run", response_model=RunResponse)(run_agent)
+
+
+def list_runs(
+    limit: int = Query(default=50, ge=1, le=100),
+    kind: str | None = None,
+    status_filter: str | None = Query(default=None, alias="status"),
+) -> dict[str, Any]:
+    if run_store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Run store is not initialized.")
+    return {"items": run_store.list_runs(limit=limit, kind=kind, status=status_filter)}
+
+
+def get_run(run_id: UUID) -> dict[str, Any]:
+    if run_store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Run store is not initialized.")
+    run_detail = run_store.get_run(str(run_id))
+    if run_detail is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found.")
+    return run_detail
+
+
+app.get("/v1/runs")(list_runs)
+app.get("/v1/runs/{run_id}")(get_run)
 
 _AUDIO_TYPES = {
     ".wav": ({"audio/wav", "audio/x-wav", "audio/wave"}, "audio/wav"),

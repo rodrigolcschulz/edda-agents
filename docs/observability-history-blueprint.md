@@ -196,30 +196,29 @@ Regras:
 
 O repositorio ja possui uma integracao inicial com Langfuse em [backend/app/observability/langfuse.py](../backend/app/observability/langfuse.py) e o runtime registra uma generation em [backend/app/graph/runtime.py](../backend/app/graph/runtime.py).
 
-Antes de considerar a observabilidade pronta, ainda e necessario corrigir ou evoluir estes pontos:
+O backend ja persiste resumos de runs no Postgres. Os endpoints `GET /v1/runs` e
+`GET /v1/runs/{run_id}` alimentam a tela `Agent traces`, que lista execucoes persistidas
+e exibe metricas, generations, etapas e identificadores sem retornar prompts ou respostas.
+
+Ainda e necessario corrigir ou evoluir estes pontos:
 
 - enviar `agent_id` e `agent_version` nos metadados;
-- criar e reutilizar um `run_id` explicito;
-- manter um `trace_id` consistente durante o run;
 - registrar cada generation, nao somente o resultado final do ciclo;
-- acumular tokens de todos os ciclos;
 - registrar tools, retrieval, guardrails e erros;
-- calcular custo por modelo e provedor;
-- persistir um resumo em Postgres;
-- criar endpoints para historico e agregacoes;
-- criar links do frontend para o trace detalhado.
+- criar endpoints de agregacao e filtros de periodo/tenant;
+- adicionar um link direto para abrir o trace no Langfuse.
 
 Atualmente, o custo enviado ao Langfuse esta zerado para o ambiente local. Isso e aceitavel para Ollama, mas nao deve ser tratado como calculo geral de custo para provedores pagos.
 
-## 7. API proposta
+## 7. API
 
 ### Listar runs
 
 ```http
-GET /v1/runs?agent_id=project-manager&status=completed&from=2026-09-01&to=2026-09-12
+GET /v1/runs?kind=agent&status=completed&limit=50
 ```
 
-Resposta resumida:
+O endpoint aceita `kind`, `status` e `limit` (de 1 a 100), retornando ate os runs mais recentes:
 
 ```json
 {
@@ -228,17 +227,18 @@ Resposta resumida:
       "id": "run-123",
       "kind": "agent",
       "agent_id": "project-manager",
-      "agent_version": 1,
       "status": "completed",
       "model_name": "qwen3:14b",
+      "input_tokens": 420,
+      "output_tokens": 1400,
       "total_tokens": 1820,
-      "estimated_cost": 0,
+      "estimated_cost": 0.0012,
+      "cost_currency": "USD",
       "duration_ms": 4200,
       "trace_id": "trace-abc",
       "started_at": "2026-09-12T10:00:00Z"
     }
-  ],
-  "next_cursor": null
+  ]
 }
 ```
 
@@ -248,7 +248,8 @@ Resposta resumida:
 GET /v1/runs/{run_id}
 ```
 
-Deve retornar o resumo, as etapas, as generations, os erros e o link ou identificador do trace no Langfuse.
+Retorna `run`, `generations`, `steps` e, para workflows, `nodes`. Conteudos de input/output nao sao
+incluidos; `trace_id` e retornado como referencia para investigacao no Langfuse.
 
 ### Agregacoes por agente
 
@@ -394,18 +395,18 @@ Observabilidade pode conter dados sensiveis. As regras minimas sao:
 
 ### Fase O4 - API e agregacoes
 
-- [ ] Criar endpoint de listagem de runs.
-- [ ] Criar endpoint de detalhe.
+- [x] Criar endpoint de listagem de runs.
+- [x] Criar endpoint de detalhe.
 - [ ] Criar agregacoes por agente, modelo e periodo.
 - [ ] Adicionar filtros por tenant e autorizacao.
 - [~] Criar calculo de custo por tabela de precos. A estimativa por execucao ja existe para Ollama/local e modelos OpenAI cadastrados; agregacoes e atualizacao operacional da tabela ainda faltam.
 
 ### Fase O5 - Frontend
 
-- [ ] Criar tela de historico.
+- [x] Criar tela de historico em `Agent traces`.
 - [ ] Criar cards de metricas agregadas.
 - [ ] Criar filtros de agente, modelo, status e periodo.
-- [ ] Criar detalhe de run.
+- [x] Criar detalhe de run com generations, etapas e nos de workflow.
 - [ ] Adicionar link para abrir o trace no Langfuse.
 - [ ] Mostrar aviso quando custo ou tokens estiverem indisponiveis.
 
