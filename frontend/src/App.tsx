@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  ArrowUpRight,
   Bot,
   BrainCircuit,
   Check,
@@ -612,19 +611,6 @@ export default function App() {
           <div className="eyebrow">Agent workspace</div>
           <h1>{agentName}</h1>
           <p className="muted">Visual builder and local sandbox for prototyping a multi-step LLM agent before publishing.</p>
-
-          <div className="agent-card">
-            <div className="agent-card-header">
-              <span className="avatar"><img src={agentIcon} alt="" /></span>
-              <div>
-                <strong>{agentName}</strong>
-                <small>Draft · v0.2</small>
-              </div>
-              <ArrowUpRight size={15} />
-            </div>
-            <div className="card-line"><span>Model</span><b>{model}</b></div>
-            <div className="card-line"><span>Mode</span><b className="green">Visual builder</b></div>
-          </div>
 
           <nav className="nav-list" aria-label="Agent sections">
             <button className={`nav-item ${activeSection === "builder" ? "active" : ""}`} onClick={() => setActiveSection("builder")}><Activity size={16} /> Builder canvas</button>
