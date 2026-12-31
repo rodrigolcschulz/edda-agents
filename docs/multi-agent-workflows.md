@@ -269,6 +269,8 @@ Nesse ponto, uma ferramenta de migrations como Alembic passa a ser adequada. Nao
 
 O frontend apresenta workflows como composicoes genericas de agentes e tools registradas. A entrada e um objeto JSON, e o contrato de entrada pode ser definido como JSON Schema opcional. Contratos de dominio pertencem a definicao e a execucao do workflow no backend; nao exigem uma tela ou categoria de produto especifica.
 
+O workflow de extracao de manutencao automotiva e um exemplo gerenciado pela plataforma, listado e executavel pelo builder generico. Sua definicao, agente extrator e tools de preparacao/validacao permanecem protegidos contra edicao direta; o contrato de dominio continua especifico do workflow.
+
 O builder atual pode evoluir em etapas:
 
 1. substituir os toggles de capacidades por um canvas real de nos e arestas;
@@ -304,7 +306,7 @@ O roadmap atual cobre agente individual, tools, LangGraph, memoria, builder visu
 ### Fase W3 - Builder de workflows
 
 - [~] Canvas inicial de workflow linear com selecao, adicao, remocao e reordenacao de agentes.
-- [ ] Seletor de agentes salvos e tools registradas.
+- [x] Seletor de agentes salvos e tools registradas.
 - [ ] Mapeamento de entrada e saida entre nos.
 - [ ] Validacao visual de fluxo invalido.
 - [ ] Sandbox para executar um workflow completo.

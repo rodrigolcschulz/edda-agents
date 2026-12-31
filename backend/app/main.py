@@ -686,7 +686,83 @@ def list_tools() -> list[ToolDescriptor]:
 app.get("/v1/tools", response_model=list[ToolDescriptor])(list_tools)
 
 
-def run_workflow(request: WorkflowExecutionRequest) -> WorkflowRunResponse:
+async def _run_managed_maintenance_workflow(
+    request: WorkflowExecutionRequest,
+) -> WorkflowRunResponse:
+    if _MAINTENANCE_TIMEOUT_SECONDS <= 0 or _MAINTENANCE_MODEL_TIMEOUT_SECONDS <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Invalid extraction timeout configuration.",
+        )
+    try:
+        extraction_request = MaintenanceExtractionRequest.model_validate(request.input)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from error
+    if run_store is None or workflow_store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Workflow stores are not initialized.")
+    saved = workflow_store.get(MAINTENANCE_WORKFLOW_ID)
+    if saved is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Managed workflow is not registered.")
+    workflow = saved[1]
+    if not _MAINTENANCE_EXECUTION_SLOTS.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Maintenance extraction capacity is temporarily exhausted.",
+        )
+
+    run_id = str(uuid4())
+    trace_id = str(uuid4())
+    workflow_input = extraction_request.model_dump(mode="json", exclude_none=True)
+    input_metadata: dict[str, Any] = {"modality": "text" if extraction_request.text is not None else "artifact"}
+    if extraction_request.artifact_id is not None:
+        input_metadata["input_artifact_id"] = str(extraction_request.artifact_id)
+    else:
+        input_metadata["text_sha256"] = sha256(extraction_request.text.encode("utf-8")).hexdigest()
+    workflow_run = WorkflowRun(
+        id=run_id,
+        workflow_id=workflow.id,
+        workflow_version=workflow.version,
+        status="running",
+        input=workflow_input,
+        trace_id=trace_id,
+    )
+    started_at = perf_counter()
+    execution = asyncio.create_task(
+        asyncio.to_thread(_invoke_maintenance_workflow, workflow, workflow_run, input_metadata)
+    )
+    try:
+        response = await asyncio.wait_for(
+            asyncio.shield(execution),
+            timeout=_MAINTENANCE_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError as error:
+        def release_timed_out_execution(task: asyncio.Task[Any]) -> None:
+            _MAINTENANCE_EXECUTION_SLOTS.release()
+            if not task.cancelled():
+                task.exception()
+
+        execution.add_done_callback(release_timed_out_execution)
+        workflow_run.status = "failed"
+        workflow_run.error = str(error)
+        workflow_run.duration_ms = (perf_counter() - started_at) * 1000
+        run_store.fail_workflow(workflow_run)
+        raise _maintenance_error_response(error, run_id, trace_id) from error
+    except Exception as error:
+        _MAINTENANCE_EXECUTION_SLOTS.release()
+        if workflow_run.status == "running":
+            workflow_run.status = "failed"
+            workflow_run.error = str(error)
+            workflow_run.duration_ms = (perf_counter() - started_at) * 1000
+            run_store.fail_workflow(workflow_run)
+        raise _maintenance_error_response(error, run_id, trace_id) from error
+
+    _MAINTENANCE_EXECUTION_SLOTS.release()
+    return response
+
+
+async def run_workflow(request: WorkflowExecutionRequest) -> WorkflowRunResponse:
+    if request.workflow.id == MAINTENANCE_WORKFLOW_ID:
+        return await _run_managed_maintenance_workflow(request)
     if draft_store is None:
         raise RuntimeError("Draft store is not initialized.")
 
@@ -701,7 +777,12 @@ def run_workflow(request: WorkflowExecutionRequest) -> WorkflowRunResponse:
         return saved[1]
 
     workflow_runtime = WorkflowRuntime(runtime, resolve_agent, run_store, tools, artifact_store)
-    return workflow_runtime.run(request.workflow, request.input, request.user_id)
+    return await asyncio.to_thread(
+        workflow_runtime.run,
+        request.workflow,
+        request.input,
+        request.user_id,
+    )
 
 
 app.post("/v1/workflows/run", response_model=WorkflowRunResponse)(run_workflow)
@@ -724,9 +805,13 @@ def list_workflows() -> list[WorkflowSummary]:
     if workflow_store is None:
         raise RuntimeError("Workflow store is not initialized.")
     return [
-        WorkflowSummary(id=workflow_id, name=name, version=version)
+        WorkflowSummary(
+            id=workflow_id,
+            name=name,
+            version=version,
+            managed=workflow_id == MAINTENANCE_WORKFLOW_ID,
+        )
         for workflow_id, name, version in workflow_store.list()
-        if workflow_id != MAINTENANCE_WORKFLOW_ID
     ]
 
 

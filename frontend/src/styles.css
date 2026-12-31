@@ -2,6 +2,7 @@
 .workflow-audio { margin-top: 18px; padding: 16px; border: 1px solid #29424b; border-radius: 10px; background: rgba(18, 34, 41, .72); }
 .workflow-saved { margin-top: 18px; padding: 14px 16px; border: 1px solid #29424b; border-radius: 10px; background: rgba(13, 24, 30, .7); }
 .workflow-saved__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.workflow-saved__actions { display: flex; align-items: center; gap: 8px; }
 .workflow-saved__heading strong { display: block; margin-top: 4px; color: #dce9e9; font-size: 13px; }
 .workflow-saved__list { display: grid; gap: 7px; margin-top: 12px; }
 .workflow-saved__item { display: flex; align-items: center; gap: 8px; border-top: 1px solid #213640; padding-top: 8px; }

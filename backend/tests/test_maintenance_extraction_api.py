@@ -159,7 +159,7 @@ def test_extraction_api_returns_versioned_validated_result_and_records_run(
     assert len(runs.agent_runs) == 1
 
 
-def test_builtin_maintenance_workflow_is_not_editable_from_saved_workflows(
+def test_builtin_maintenance_workflow_is_listed_but_platform_managed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runs = FakeRunStore()
@@ -168,7 +168,8 @@ def test_builtin_maintenance_workflow_is_not_editable_from_saved_workflows(
     monkeypatch.setattr(main, "workflow_store", workflow_definitions)
     ensure_maintenance_workflow(workflow_definitions)
 
-    assert all(workflow.id != MAINTENANCE_WORKFLOW_ID for workflow in main.list_workflows())
+    listed_workflow = next(workflow for workflow in main.list_workflows() if workflow.id == MAINTENANCE_WORKFLOW_ID)
+    assert listed_workflow.managed
     with pytest.raises(HTTPException) as save_error:
         main.save_workflow(build_maintenance_workflow())
     with pytest.raises(HTTPException) as delete_error:
@@ -176,6 +177,35 @@ def test_builtin_maintenance_workflow_is_not_editable_from_saved_workflows(
 
     assert save_error.value.status_code == 409
     assert delete_error.value.status_code == 409
+
+
+def test_managed_maintenance_workflow_runs_through_generic_workflow_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = FakeRunStore()
+    _configure(monkeypatch, runs)
+    workflow_store = WorkflowDefinitionStore()
+    monkeypatch.setattr(main, "workflow_store", workflow_store)
+    ensure_maintenance_workflow(workflow_store)
+
+    response = TestClient(main.app).post(
+        "/v1/workflows/run",
+        json={
+            "workflow": build_maintenance_workflow().model_dump(mode="json"),
+            "input": {"text": _SOURCE},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["run"]["workflow_id"] == MAINTENANCE_WORKFLOW_ID
+    assert result["run"]["status"] == "completed"
+    assert result["output"]["content"]["result"]["services"][0]["evidence"] == _SOURCE
+    assert [node_run["node_id"] for node_run in result["run"]["node_runs"]] == [
+        "prepare-source",
+        "extract-maintenance",
+        "validate-maintenance",
+    ]
 
 
 def test_extraction_api_is_exposed_as_http_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:

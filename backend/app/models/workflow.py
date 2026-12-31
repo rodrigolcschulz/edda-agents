@@ -67,6 +67,7 @@ class WorkflowSummary(BaseModel):
     id: str
     name: str
     version: int
+    managed: bool = False
 
 
 class Artifact(BaseModel):

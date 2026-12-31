@@ -78,7 +78,7 @@ type WorkflowRunResponse = {
   };
   output: WorkflowArtifact;
 };
-type WorkflowSummary = { id: string; name: string; version: number };
+type WorkflowSummary = { id: string; name: string; version: number; managed?: boolean };
 type ToolDescriptor = {
   name: string;
   display_name: string;
@@ -184,6 +184,8 @@ export default function App() {
   const [tools, setTools] = useState<ToolDescriptor[]>([]);
   const [workflowInput, setWorkflowInput] = useState("{}");
   const [workflowName, setWorkflowName] = useState("Novo workflow");
+  const [workflowId, setWorkflowId] = useState<string | null>(null);
+  const [workflowManaged, setWorkflowManaged] = useState(false);
   const [workflowInputSchema, setWorkflowInputSchema] = useState("");
   const [workflowNodes, setWorkflowNodes] = useState<WorkflowDraftNode[]>([]);
   const [workflowResponse, setWorkflowResponse] = useState<WorkflowRunResponse | null>(null);
@@ -386,7 +388,7 @@ export default function App() {
       inputSchema = parsedSchema as Record<string, unknown>;
     }
     return {
-      id: workflowName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "workflow",
+      id: workflowId ?? (workflowName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "workflow"),
       name: workflowName,
       version: 1,
       nodes: workflowNodes.map((node, index) => ({
@@ -405,6 +407,10 @@ export default function App() {
 
   async function saveWorkflow() {
     if (workflowSaveState === "saving") return;
+    if (workflowManaged) {
+      setWorkflowError("Este workflow é gerenciado pela plataforma e não pode ser alterado.");
+      return;
+    }
     if (!workflowNodes.length) {
       setWorkflowError("Adicione ao menos um nó antes de salvar o workflow.");
       return;
@@ -420,6 +426,7 @@ export default function App() {
       if (!result.ok) throw new Error(`Não foi possível salvar o workflow (HTTP ${result.status}).`);
       const saved = await result.json() as SavedWorkflowResponse;
       setWorkflowName(saved.workflow.name);
+      setWorkflowId(saved.workflow.id);
       setWorkflowInputSchema(saved.workflow.input_schema ? JSON.stringify(saved.workflow.input_schema, null, 2) : "");
       setWorkflowNodes(saved.workflow.nodes);
       setSavedWorkflows((current) => {
@@ -441,8 +448,11 @@ export default function App() {
       if (!result.ok) throw new Error(`Não foi possível carregar o workflow (HTTP ${result.status}).`);
       const saved = await result.json() as SavedWorkflowResponse;
       setWorkflowName(saved.workflow.name);
+      setWorkflowId(saved.workflow.id);
+      setWorkflowManaged(savedWorkflows.find((workflow) => workflow.id === workflowId)?.managed ?? false);
       setWorkflowInputSchema(saved.workflow.input_schema ? JSON.stringify(saved.workflow.input_schema, null, 2) : "");
       setWorkflowNodes(saved.workflow.nodes);
+      setWorkflowInput("{}");
       setWorkflowResponse(null);
       setWorkflowSaveState("idle");
       setWorkflowError("");
@@ -452,6 +462,7 @@ export default function App() {
   }
 
   async function deleteWorkflow(workflow: WorkflowSummary) {
+    if (workflow.managed) return;
     if (!window.confirm(`Apagar o workflow "${workflow.name}"?`)) return;
     try {
       const result = await fetch(`${API_URL}/v1/workflows/${encodeURIComponent(workflow.id)}`, { method: "DELETE" });
@@ -460,6 +471,20 @@ export default function App() {
     } catch (requestError) {
       setWorkflowError(requestError instanceof Error ? requestError.message : "Não foi possível apagar o workflow.");
     }
+  }
+
+  function createWorkflow() {
+    setWorkflowName("Novo workflow");
+    setWorkflowId(null);
+    setWorkflowManaged(false);
+    setWorkflowInputSchema("");
+    setWorkflowNodes([]);
+    setWorkflowInput("{}");
+    setAudioFile(null);
+    setTranscription(null);
+    setWorkflowResponse(null);
+    setWorkflowSaveState("idle");
+    setWorkflowError("");
   }
 
   async function runWorkflow(event: React.FormEvent) {
@@ -488,10 +513,7 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           workflow: currentWorkflowDefinition(),
-          input: {
-            ...parsedInput,
-            ...(transcription?.source_artifact_id ? { source_artifact_id: transcription.source_artifact_id } : {}),
-          },
+          input: parsedInput,
           user_id: "local-user",
         }),
       });
@@ -650,19 +672,26 @@ export default function App() {
               <div className="workflow-config">
                 <div className="field-group">
                   <label>Nome do workflow</label>
-                  <input value={workflowName} onChange={(event) => setWorkflowName(event.target.value)} />
+                  <input value={workflowName} onChange={(event) => setWorkflowName(event.target.value)} disabled={workflowManaged} />
                 </div>
                 <div className="workflow-config__meta"><span>Composição atual</span><strong>{workflowNodes.length} nós · {workflowNodes.filter((node) => (node.kind ?? "agent") === "agent").length} agentes · {workflowNodes.filter((node) => node.kind === "tool").length} tools</strong></div>
               </div>
 
               <div className="field-group field-group--full">
                 <label>Contrato de entrada (JSON Schema, opcional)</label>
-                <textarea value={workflowInputSchema} onChange={(event) => setWorkflowInputSchema(event.target.value)} rows={5} placeholder={'{"type":"object","properties":{}}'} />
+                <textarea value={workflowInputSchema} onChange={(event) => setWorkflowInputSchema(event.target.value)} rows={5} placeholder={'{"type":"object","properties":{}}'} disabled={workflowManaged} />
               </div>
 
               <div className="workflow-saved">
-                <div className="workflow-saved__heading"><div><div className="eyebrow">Saved workflows</div><strong>{savedWorkflows.length ? `${savedWorkflows.length} disponíveis` : "Nenhum salvo ainda"}</strong></div><button type="button" className="secondary-btn" onClick={saveWorkflow} disabled={workflowSaveState === "saving" || !workflowNodes.length}><Check size={15} />{workflowSaveState === "saving" ? "Salvando..." : workflowSaveState === "saved" ? "Salvo" : workflowSaveState === "error" ? "Falhou" : "Salvar workflow"}</button></div>
-                {savedWorkflows.length > 0 && <div className="workflow-saved__list">{savedWorkflows.map((workflow) => <div className="workflow-saved__item" key={workflow.id}><button type="button" onClick={() => loadWorkflow(workflow.id)}><strong>{workflow.name}</strong><small>v{workflow.version} · {workflow.id}</small></button><button type="button" onClick={() => deleteWorkflow(workflow)} aria-label={`Apagar ${workflow.name}`} title="Apagar workflow"><Trash2 size={15} /></button></div>)}</div>}
+                <div className="workflow-saved__heading">
+                  <div><div className="eyebrow">Saved workflows</div><strong>{savedWorkflows.length ? `${savedWorkflows.length} disponíveis` : "Nenhum salvo ainda"}</strong></div>
+                  <div className="workflow-saved__actions">
+                    <button type="button" className="secondary-btn" onClick={createWorkflow}>Novo workflow</button>
+                    <button type="button" className="secondary-btn" onClick={saveWorkflow} disabled={workflowManaged || workflowSaveState === "saving" || !workflowNodes.length}><Check size={15} />{workflowManaged ? "Gerenciado" : workflowSaveState === "saving" ? "Salvando..." : workflowSaveState === "saved" ? "Salvo" : workflowSaveState === "error" ? "Falhou" : "Salvar workflow"}</button>
+                  </div>
+                </div>
+                {workflowManaged && <p className="muted">Workflow de exemplo gerenciado pela plataforma. A definição é protegida; altere apenas a entrada para executar.</p>}
+                {savedWorkflows.length > 0 && <div className="workflow-saved__list">{savedWorkflows.map((workflow) => <div className="workflow-saved__item" key={workflow.id}><button type="button" onClick={() => loadWorkflow(workflow.id)}><strong>{workflow.name}{workflow.managed ? " · exemplo" : ""}</strong><small>v{workflow.version} · {workflow.id}</small></button>{!workflow.managed && <button type="button" onClick={() => deleteWorkflow(workflow)} aria-label={`Apagar ${workflow.name}`} title="Apagar workflow"><Trash2 size={15} /></button>}</div>)}</div>}
               </div>
 
               <div className="workflow-audio">
@@ -697,20 +726,22 @@ export default function App() {
                         <div>
                           <span>{isToolNode ? "TOOL" : "AGENT"} · {String(index + 1).padStart(2, "0")}</span>
                           {isToolNode ? (
-                            <select value={node.tool_name ?? ""} onChange={(event) => updateWorkflowTool(node.id, event.target.value)} aria-label={`Tool node ${index + 1}`}>
+                            <select value={node.tool_name ?? ""} onChange={(event) => updateWorkflowTool(node.id, event.target.value)} aria-label={`Tool node ${index + 1}`} disabled={workflowManaged}>
+                              {node.tool_name && !selectedTool && <option value={node.tool_name}>{node.tool_name} · workflow</option>}
                               {tools.map((tool) => <option key={tool.name} value={tool.name}>{tool.display_name}</option>)}
                             </select>
                           ) : (
-                            <select value={node.agent_id} onChange={(event) => updateWorkflowNode(node.id, event.target.value)} aria-label={`Agent node ${index + 1}`}>
+                            <select value={node.agent_id} onChange={(event) => updateWorkflowNode(node.id, event.target.value)} aria-label={`Agent node ${index + 1}`} disabled={workflowManaged}>
+                              {node.agent_id && !selectedAgent && <option value={node.agent_id}>{node.agent_id} · workflow</option>}
                               {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
                             </select>
                           )}
-                          <small>{isToolNode ? `${selectedTool?.source ?? "tool"} · ${selectedTool?.output_type ?? "output"}` : selectedAgent?.id ?? "Selecione um agente salvo."}</small>
+                          <small>{isToolNode ? `${selectedTool?.source ?? (workflowManaged ? "workflow-scoped" : "tool")} · ${selectedTool?.output_type ?? node.tool_name ?? "output"}` : selectedAgent?.id ?? node.agent_id ?? "Selecione um agente salvo."}</small>
                         </div>
                         <div className="workflow-node__controls">
-                          <button type="button" onClick={() => moveWorkflowNode(index, -1)} disabled={index === 0} aria-label="Move node up">↑</button>
-                          <button type="button" onClick={() => moveWorkflowNode(index, 1)} disabled={index === workflowNodes.length - 1} aria-label="Move node down">↓</button>
-                          <button type="button" onClick={() => removeWorkflowNode(node.id)} aria-label="Remove node">×</button>
+                          <button type="button" onClick={() => moveWorkflowNode(index, -1)} disabled={workflowManaged || index === 0} aria-label="Move node up">↑</button>
+                          <button type="button" onClick={() => moveWorkflowNode(index, 1)} disabled={workflowManaged || index === workflowNodes.length - 1} aria-label="Move node down">↓</button>
+                          <button type="button" onClick={() => removeWorkflowNode(node.id)} disabled={workflowManaged} aria-label="Remove node">×</button>
                         </div>
                       </div>
                       {index < workflowNodes.length - 1 && <div className="workflow-connector"><span>artifact</span><div /></div>}
@@ -718,8 +749,8 @@ export default function App() {
                   );
                 })}
                 <div className="workflow-add-actions">
-                  <button type="button" className="workflow-add-node" onClick={addWorkflowNode} disabled={!agents.length}><Plus size={16} /> Add agent node</button>
-                  <button type="button" className="workflow-add-node workflow-add-node--tool" onClick={addWorkflowToolNode} disabled={!tools.length}><Wand2 size={16} /> Add tool node</button>
+                  <button type="button" className="workflow-add-node" onClick={addWorkflowNode} disabled={workflowManaged || !agents.length}><Plus size={16} /> Add agent node</button>
+                  <button type="button" className="workflow-add-node workflow-add-node--tool" onClick={addWorkflowToolNode} disabled={workflowManaged || !tools.length}><Wand2 size={16} /> Add tool node</button>
                 </div>
               </div>
 
