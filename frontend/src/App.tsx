@@ -474,6 +474,7 @@ export default function App() {
       const result = await fetch(`${API_URL}/v1/workflows/${encodeURIComponent(workflowId)}`);
       if (!result.ok) throw new Error(`Não foi possível carregar o workflow (HTTP ${result.status}).`);
       const saved = await result.json() as SavedWorkflowResponse;
+      setActiveSection("workflow");
       setWorkflowName(saved.workflow.name);
       setWorkflowId(saved.workflow.id);
       setWorkflowManaged(savedWorkflows.find((workflow) => workflow.id === workflowId)?.managed ?? false);
@@ -658,15 +659,19 @@ export default function App() {
         <div className="topbar-meta">
           <span className="status-dot" /> Runtime online
           <span className="divider" />
-          <span>Builder / Sandbox</span>
+          <span>{activeSection === "workflow" ? "Workflow runtime" : "Builder / Sandbox"}</span>
         </div>
       </header>
 
       <section className="workspace">
         <aside className="sidebar">
-          <div className="eyebrow">Agent workspace</div>
-          <h1>{agentName}</h1>
-          <p className="muted">Visual builder and local sandbox for prototyping a multi-step LLM agent before publishing.</p>
+          <div className="eyebrow">{activeSection === "workflow" ? "Workflow workspace" : "Agent workspace"}</div>
+          <h1>{activeSection === "workflow" ? workflowName : agentName}</h1>
+          <p className="muted">
+            {activeSection === "workflow"
+              ? "Execute and inspect the selected workflow."
+              : "Visual builder and local sandbox for prototyping a multi-step LLM agent before publishing."}
+          </p>
 
           <nav className="nav-list" aria-label="Agent sections">
             <button className={`nav-item ${activeSection === "agents" ? "active" : ""}`} onClick={() => setActiveSection("agents")}><Bot size={16} /> Agents</button>
