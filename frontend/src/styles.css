@@ -227,6 +227,11 @@ button { cursor: pointer; }
 .workflow-add-node--tool { color: #afd1ec; background: rgba(24, 48, 69, .42); }
 .workflow-add-node:disabled { cursor: default; opacity: .45; }
 .workflow-input { margin-top: 18px; padding: 18px; border: 1px solid #213640; border-radius: 12px; background: rgba(14, 24, 30, .9); }
+.workflow-source__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.workflow-source__heading h3 { margin: 5px 0 0; color: #e5eff0; font-size: 16px; }
+.workflow-source > .muted { margin: 10px 0 0; }
+.workflow-source .field-group--full { margin-top: 14px; }
+.workflow-source .field-group textarea { min-height: 220px; font-family: ui-monospace, "Cascadia Code", monospace; font-size: 12px; line-height: 1.6; }
 .workflow-actions { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; color: #819aa2; font-size: 11px; }
 .composer-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 9px; padding: 11px 15px; color: #0b1d24; background: linear-gradient(135deg, #e4b768, #71c5b7); font-weight: 700; white-space: nowrap; }
 .composer-button:disabled { cursor: wait; opacity: .7; }
@@ -275,6 +280,7 @@ button { cursor: pointer; }
   .workflow-canvas { grid-template-columns: 1fr; gap: 16px; padding: 18px; }
   .workflow-config { grid-template-columns: 1fr; }
   .workflow-actions { align-items: stretch; flex-direction: column; }
+  .workflow-source__heading { align-items: stretch; flex-direction: column; }
   .composer-button { width: 100%; }
   .workflow-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workflow-result__heading { align-items: flex-start; flex-direction: column; }

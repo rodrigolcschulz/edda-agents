@@ -183,6 +183,8 @@ export default function App() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tools, setTools] = useState<ToolDescriptor[]>([]);
   const [workflowInput, setWorkflowInput] = useState("{}");
+  const [maintenanceSourceText, setMaintenanceSourceText] = useState("");
+  const [maintenanceSourceFile, setMaintenanceSourceFile] = useState("");
   const [workflowName, setWorkflowName] = useState("Novo workflow");
   const [workflowId, setWorkflowId] = useState<string | null>(null);
   const [workflowManaged, setWorkflowManaged] = useState(false);
@@ -453,6 +455,8 @@ export default function App() {
       setWorkflowInputSchema(saved.workflow.input_schema ? JSON.stringify(saved.workflow.input_schema, null, 2) : "");
       setWorkflowNodes(saved.workflow.nodes);
       setWorkflowInput("{}");
+      setMaintenanceSourceText("");
+      setMaintenanceSourceFile("");
       setWorkflowResponse(null);
       setWorkflowSaveState("idle");
       setWorkflowError("");
@@ -480,6 +484,8 @@ export default function App() {
     setWorkflowInputSchema("");
     setWorkflowNodes([]);
     setWorkflowInput("{}");
+    setMaintenanceSourceText("");
+    setMaintenanceSourceFile("");
     setAudioFile(null);
     setTranscription(null);
     setWorkflowResponse(null);
@@ -495,15 +501,27 @@ export default function App() {
       return;
     }
     let parsedInput: unknown;
-    try {
-      parsedInput = JSON.parse(workflowInput);
-    } catch {
-      setWorkflowError("A entrada do workflow precisa ser um JSON válido.");
-      return;
-    }
-    if (!parsedInput || typeof parsedInput !== "object" || Array.isArray(parsedInput)) {
-      setWorkflowError("A entrada do workflow precisa ser um objeto JSON.");
-      return;
+    if (workflowId === "maintenance-service-extractor") {
+      if (!maintenanceSourceText.trim()) {
+        setWorkflowError("Cole o conteúdo da manutenção ou carregue um arquivo .md/.txt.");
+        return;
+      }
+      if (new TextEncoder().encode(maintenanceSourceText).length > 1_000_000) {
+        setWorkflowError("O conteúdo da manutenção não pode exceder 1 MiB.");
+        return;
+      }
+      parsedInput = { text: maintenanceSourceText };
+    } else {
+      try {
+        parsedInput = JSON.parse(workflowInput);
+      } catch {
+        setWorkflowError("A entrada do workflow precisa ser um JSON válido.");
+        return;
+      }
+      if (!parsedInput || typeof parsedInput !== "object" || Array.isArray(parsedInput)) {
+        setWorkflowError("A entrada do workflow precisa ser um objeto JSON.");
+        return;
+      }
     }
     setWorkflowLoading(true);
     setWorkflowError("");
@@ -523,6 +541,32 @@ export default function App() {
       setWorkflowError(requestError instanceof Error ? requestError.message : "Não foi possível executar o workflow.");
     } finally {
       setWorkflowLoading(false);
+    }
+  }
+
+  async function loadMaintenanceSourceFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+    if (!/\.(md|txt)$/i.test(file.name)) {
+      setWorkflowError("Carregue um arquivo Markdown (.md) ou texto (.txt).");
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        setWorkflowError("O arquivo está vazio.");
+        return;
+      }
+      if (new TextEncoder().encode(text).length > 1_000_000) {
+        setWorkflowError("O arquivo não pode exceder 1 MiB.");
+        return;
+      }
+      setMaintenanceSourceText(text);
+      setMaintenanceSourceFile(file.name);
+      setWorkflowError("");
+    } catch (requestError) {
+      setWorkflowError(requestError instanceof Error ? requestError.message : "Não foi possível ler o arquivo.");
     }
   }
 
@@ -755,12 +799,39 @@ export default function App() {
               </div>
 
               <form className="workflow-input" onSubmit={runWorkflow}>
-                <div className="field-group field-group--full">
-                  <label>Entrada do workflow (JSON)</label>
-                  <textarea value={workflowInput} onChange={(event) => setWorkflowInput(event.target.value)} rows={6} placeholder={'{"input":"..."}'} />
-                </div>
+                {workflowId === "maintenance-service-extractor" ? (
+                  <div className="workflow-source">
+                    <div className="workflow-source__heading">
+                      <div><div className="eyebrow">Entrada da extração</div><h3>Conteúdo da manutenção</h3></div>
+                      <label className="file-picker">
+                        <Upload size={16} />
+                        <span>{maintenanceSourceFile || "Carregar .md ou .txt"}</span>
+                        <input type="file" accept=".md,.txt,text/markdown,text/plain" onChange={loadMaintenanceSourceFile} />
+                      </label>
+                    </div>
+                    <p className="muted">Cole aqui o texto da ordem de serviço ou orçamento; também pode carregar um arquivo Markdown ou texto. A extração retorna os dados estruturados para você revisar e integrar.</p>
+                    <div className="field-group field-group--full">
+                      <label htmlFor="maintenance-source">Texto ou Markdown</label>
+                      <textarea
+                        id="maintenance-source"
+                        value={maintenanceSourceText}
+                        onChange={(event) => {
+                          setMaintenanceSourceText(event.target.value);
+                          setMaintenanceSourceFile("");
+                        }}
+                        rows={12}
+                        placeholder={"Cole aqui o conteúdo do arquivo .md de exemplo..."}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="field-group field-group--full">
+                    <label>Entrada do workflow (JSON)</label>
+                    <textarea value={workflowInput} onChange={(event) => setWorkflowInput(event.target.value)} rows={6} placeholder={'{"input":"..."}'} />
+                  </div>
+                )}
                 <div className="workflow-actions">
-                  <span>Informe um objeto JSON compatível com o contrato de entrada, se definido.</span>
+                  <span>{workflowId === "maintenance-service-extractor" ? "O texto será extraído e validado antes de ser apresentado em JSON." : "Informe um objeto JSON compatível com o contrato de entrada, se definido."}</span>
                   <button type="submit" className="composer-button" disabled={workflowLoading || !workflowNodes.length}>
                     {workflowLoading ? <LoaderCircle className="spin" size={17} /> : <Play size={17} />}
                     {workflowLoading ? "Executando workflow" : "Executar workflow"}
