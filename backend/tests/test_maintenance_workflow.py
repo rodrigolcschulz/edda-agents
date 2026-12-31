@@ -275,6 +275,33 @@ def test_maintenance_workflow_rejects_invalid_model_output_and_ungrounded_eviden
         _run({"text": _SOURCE_TEXT}, _valid_output("Trocar a correia."), None, ProcessorRegistry())
 
 
+@pytest.mark.parametrize(
+    ("model_output", "expected_detail"),
+    [
+        ("not JSON", r"\$: Invalid JSON"),
+        (
+            json.dumps(
+                {"services": [{"description": "Trocar o filtro", "evidence": "Trocar o filtro.", "confidence": 1.2}]}
+            ),
+            r"services\.0\.confidence: Input should be less than or equal to 1",
+        ),
+    ],
+)
+def test_extraction_validation_reports_json_or_field_error(
+    model_output: str,
+    expected_detail: str,
+) -> None:
+    argument = json.dumps(
+        {
+            "prepared_source": {"source_text": _SOURCE_TEXT, "modality": "text"},
+            "extraction": model_output,
+        }
+    )
+
+    with pytest.raises(MaintenanceExtractionOutputError, match=expected_detail):
+        validate_maintenance_extraction(argument)
+
+
 def test_pdf_evidence_is_tied_to_its_source_page() -> None:
     argument = json.dumps(
         {

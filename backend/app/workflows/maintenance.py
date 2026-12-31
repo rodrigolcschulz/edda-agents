@@ -189,9 +189,22 @@ def validate_maintenance_extraction(
             )
     except MaintenanceExtractionOutputError:
         raise
-    except (KeyError, TypeError, ValueError, ValidationError, json.JSONDecodeError) as error:
+    except json.JSONDecodeError as error:
         raise MaintenanceExtractionOutputError(
-            "Maintenance model output is not valid JSON matching the extraction contract."
+            f"Maintenance workflow input is not valid JSON at line {error.lineno}, column {error.colno}."
+        ) from error
+    except ValidationError as error:
+        issues = error.errors(include_input=False, include_context=False, include_url=False)
+        details = "; ".join(
+            f"{'.'.join(str(part) for part in issue['loc']) or '$'}: {issue['msg']}"
+            for issue in issues[:3]
+        )
+        raise MaintenanceExtractionOutputError(
+            f"Maintenance model output does not match the extraction contract: {details}"
+        ) from error
+    except (KeyError, TypeError, ValueError) as error:
+        raise MaintenanceExtractionOutputError(
+            f"Maintenance extraction structure is invalid ({type(error).__name__})."
         ) from error
 
     return json.dumps(
