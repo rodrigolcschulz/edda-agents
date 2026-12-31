@@ -165,7 +165,7 @@ Todas as tabelas com `tenant_id` + Row Level Security (RLS) no Postgres.
 - [x] API de workflows: salvar, listar, carregar e apagar definições.
 - [x] Canvas visual de workflows lineares com seleção, adição, remoção, reordenação e gerenciamento de workflows salvos.
 - [x] Catálogo de tools com metadados e seletor dinâmico de nós `tool` no canvas (`GET /v1/tools`).
-- [x] Persistência de artefatos e referências aos arquivos de entrada em MinIO/S3, com metadados e vínculos aos runs no Postgres.
+- [x] Persistência de artefatos e referências aos arquivos de entrada em storage S3, com metadados e vínculos aos runs no Postgres.
 - [x] Normalização de artifacts e adapters registrados para transcrição e invocação de visão, compartilhando transcrição entre API e workflow.
 - [x] Contratos JSON Schema para entrada de workflow e entrada/saída de nós; validação de referências entre nós antes da execução linear.
 - [x] Workflow de manutenção versionado no runtime geral, com etapas `tool` → `agent` → `tool` para texto, áudio e imagem; a fachada HTTP e o contrato `1.0` foram preservados ([roadmap](docs/maintenance-service-extractor-roadmap.md)).
@@ -331,6 +331,8 @@ docker compose -f infra/docker-compose.yml up --build -d
 ```
 
 O projeto Docker usa o nome `agent-forge`, então os containers aparecem como `agent-forge-backend-1`, `agent-forge-frontend-1` e assim por diante. URLs locais: frontend em `http://localhost:5173`, API em `http://localhost:8000` e Langfuse em `http://localhost:3001`.
+
+O storage de objetos local usa `rclone serve s3` (experimental); os dados ficam no volume `rclone_s3_data`.
 
 API: `GET /health`, `POST /v1/agents/run`, `POST /v1/maintenance/extractions` (extração estruturada de manutenção), `POST /v1/artifacts` (upload de áudio/imagem), `POST /v1/artifacts/text`, `POST /v1/tools/transcribe`, `POST /v1/workflows/run`, além do CRUD em `/v1/workflows`.
 
